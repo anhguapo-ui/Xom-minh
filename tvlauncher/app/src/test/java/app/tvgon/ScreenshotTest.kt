@@ -50,6 +50,8 @@ class ScreenshotTest {
     }
 
     private fun shot(activity: MainActivity, name: String) {
+        // Ảnh nền được dựng ở luồng phụ: chờ một chút rồi chạy hết việc trên luồng chính.
+        Thread.sleep(1500)
         shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(2000))
         val root = activity.window.decorView
         val bmp = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
@@ -57,17 +59,17 @@ class ScreenshotTest {
         FileOutputStream(File(out, "$name.png")).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
-    private fun fakePhoto() {
+    private fun fakePhoto(w: Int = 1280, h: Int = 720) {
         val dir = File(RuntimeEnvironment.getApplication().filesDir, "photos").apply { mkdirs() }
-        val b = Bitmap.createBitmap(1280, 720, Bitmap.Config.ARGB_8888)
+        val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val c = Canvas(b)
         val p = Paint(Paint.ANTI_ALIAS_FLAG)
-        p.shader = LinearGradient(0f, 0f, 1280f, 720f, 0xFFFFB74D.toInt(), 0xFF26A69A.toInt(), Shader.TileMode.CLAMP)
-        c.drawRect(0f, 0f, 1280f, 720f, p)
+        p.shader = LinearGradient(0f, 0f, w.toFloat(), h.toFloat(), 0xFFFFB74D.toInt(), 0xFF26A69A.toInt(), Shader.TileMode.CLAMP)
+        c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), p)
         p.shader = null
         p.color = Color.argb(150, 255, 255, 255)
-        c.drawCircle(300f, 260f, 160f, p)
-        c.drawCircle(900f, 420f, 220f, p)
+        c.drawCircle(w * 0.25f, h * 0.35f, minOf(w, h) * 0.2f, p)
+        c.drawCircle(w * 0.7f, h * 0.6f, minOf(w, h) * 0.28f, p)
         FileOutputStream(File(dir, "0001.jpg")).use { b.compress(Bitmap.CompressFormat.JPEG, 90, it) }
     }
 
@@ -87,6 +89,15 @@ class ScreenshotTest {
         fakePhoto()
         val a = Robolectric.buildActivity(MainActivity::class.java).setup().get()
         shot(a, "tv-2-photo")
+    }
+
+    @Test
+    fun portraitPhoto() {
+        addApp("com.google.android.youtube.tv", "YouTube")
+        addApp("com.viettel.tv360", "TV360")
+        fakePhoto(720, 1280)
+        val a = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        shot(a, "tv-4-portrait")
     }
 
     @Test

@@ -53,7 +53,13 @@ class MainActivity : Activity() {
     private lateinit var tiles: LinearLayout
     private lateinit var photoA: ImageView
     private lateinit var photoB: ImageView
-    private lateinit var scrim: View
+    private lateinit var scrimTop: View
+    private lateinit var scrimBottom: View
+    private lateinit var overlay: FrameLayout
+    private var hasPhotos = false
+    private var uiHidden = false
+    private var swallowUp = false
+    private val hideUi = Runnable { setUiHidden(true) }
     private val handler = Handler(Looper.getMainLooper())
     private var photoIndex = 0
     private var showingA = true
@@ -106,10 +112,13 @@ class MainActivity : Activity() {
         super.onResume()
         handler.removeCallbacks(nextPhoto)
         showNextPhoto()
+        scheduleHide()
     }
 
     override fun onPause() {
         handler.removeCallbacks(nextPhoto)
+        handler.removeCallbacks(hideUi)
+        setUiHidden(false)
         super.onPause()
     }
 
@@ -125,6 +134,17 @@ class MainActivity : Activity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        // Đang ở chế độ chỉ ngắm ảnh: phím đầu tiên chỉ để hiện lại màn hình, không mở gì cả.
+        if (uiHidden && event.action == KeyEvent.ACTION_DOWN) {
+            setUiHidden(false)
+            swallowUp = true
+            return true
+        }
+        if (swallowUp && event.action == KeyEvent.ACTION_UP) {
+            swallowUp = false
+            return true
+        }
+        scheduleHide()
         if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
             if (event.keyCode == KeyEvent.KEYCODE_DPAD_UP) {
                 upPresses[upIndex % 3] = SystemClock.uptimeMillis()
@@ -162,40 +182,50 @@ class MainActivity : Activity() {
                 intArrayOf(0xFF0E1525.toInt(), 0xFF172440.toInt(), 0xFF22184A.toInt())
             )
         }
-        // Ảnh gia đình làm nền, chuyển ảnh mờ dần; lớp tối phía trên để chữ và ô ứng dụng dễ nhìn.
+        // Ảnh gia đình làm nền, chuyển ảnh mờ dần.
         photoA = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; alpha = 0f }
         photoB = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; alpha = 0f }
         root.addView(photoA, FrameLayout.LayoutParams(-1, -1))
         root.addView(photoB, FrameLayout.LayoutParams(-1, -1))
-        scrim = View(this).apply {
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(0xB3000000.toInt(), 0x40000000, 0x99000000.toInt())
-            )
+
+        // Mọi thứ đè lên ảnh nằm trong một lớp, để tự mờ đi khi không ai bấm remote.
+        overlay = FrameLayout(this).apply { clipChildren = false }
+        val screenH = resources.displayMetrics.heightPixels
+        // Chỉ làm tối mép trên (sau đồng hồ) và mép dưới (sau hàng ứng dụng); giữa ảnh để sáng.
+        scrimTop = View(this).apply {
+            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(0x99000000.toInt(), 0x00000000))
             visibility = View.GONE
         }
-        root.addView(scrim, FrameLayout.LayoutParams(-1, -1))
+        scrimBottom = View(this).apply {
+            background = GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP, intArrayOf(0xB3000000.toInt(), 0x00000000))
+            visibility = View.GONE
+        }
+        overlay.addView(scrimTop, FrameLayout.LayoutParams(-1, (screenH * 0.32f).toInt(), Gravity.TOP))
+        overlay.addView(scrimBottom, FrameLayout.LayoutParams(-1, (screenH * 0.42f).toInt(), Gravity.BOTTOM))
+
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(56), dp(36), dp(56), 0)
+            setPadding(dp(44), dp(28), dp(44), 0)
         }
-        clock = text(64f).apply {
+        clock = text(46f).apply {
             typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
             setShadowLayer(dp(6).toFloat(), 0f, 0f, 0xCC000000.toInt())
         }
-        dateLine = text(22f, 0xE6FFFFFF.toInt())
-        lunarLine = text(18f, 0x99FFFFFF.toInt())
+        dateLine = text(18f, 0xE6FFFFFF.toInt()).apply { setShadowLayer(dp(4).toFloat(), 0f, 0f, 0xCC000000.toInt()) }
+        lunarLine = text(15f, 0xB3FFFFFF.toInt()).apply { setShadowLayer(dp(4).toFloat(), 0f, 0f, 0xCC000000.toInt()) }
         header.addView(clock)
-        header.addView(dateLine, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(6) })
-        header.addView(lunarLine, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(4) })
-        root.addView(header, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START))
+        header.addView(dateLine, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(4) })
+        header.addView(lunarLine, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(3) })
+        overlay.addView(header, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START))
 
+        // Hàng ứng dụng nhỏ, nằm sát cạnh dưới.
         tiles = LinearLayout(this).apply {
             gravity = Gravity.CENTER
             clipChildren = false
             clipToPadding = false
         }
-        root.addView(tiles, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER).apply { topMargin = dp(70) })
+        overlay.addView(tiles, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { bottomMargin = dp(24) })
+        root.addView(overlay, FrameLayout.LayoutParams(-1, -1))
         root.clipChildren = false
         setContentView(root)
     }
@@ -282,9 +312,9 @@ class MainActivity : Activity() {
         val screenW = resources.displayMetrics.widthPixels
         val count = shown.size
         val tileW = (screenW * when {
-            count <= 2 -> 0.32f
-            count == 3 -> 0.26f
-            else -> 0.19f
+            count <= 3 -> 0.17f
+            count == 4 -> 0.15f
+            else -> 0.13f
         }).toInt()
         val tileH = tileW * 9 / 16
         for (app in shown) tiles.addView(tile(app, tileW, tileH))
@@ -301,7 +331,7 @@ class MainActivity : Activity() {
             isFocusableInTouchMode = false
             isClickable = true
             tag = app.pkg
-            setPadding(dp(18), dp(18), dp(18), dp(18))
+            setPadding(dp(12), dp(12), dp(12), dp(6))
         }
         val card = FrameLayout(this).apply {
             background = cardBackground(false)
@@ -319,12 +349,12 @@ class MainActivity : Activity() {
         }
         card.addView(image, FrameLayout.LayoutParams(-1, -1))
         box.addView(card, LinearLayout.LayoutParams(w, h))
-        val name = text(24f, 0xCCFFFFFF.toInt(), bold = true).apply {
+        val name = text(17f, 0xCCFFFFFF.toInt(), bold = true).apply {
             setShadowLayer(dp(5).toFloat(), 0f, 0f, 0xCC000000.toInt())
             text = app.label
             gravity = Gravity.CENTER
         }
-        box.addView(name, LinearLayout.LayoutParams(w, -2).apply { topMargin = dp(14) })
+        box.addView(name, LinearLayout.LayoutParams(w, -2).apply { topMargin = dp(8) })
         box.setOnFocusChangeListener { _, focused ->
             card.background = cardBackground(focused)
             name.setTextColor(if (focused) Color.WHITE else 0xCCFFFFFF.toInt())
@@ -448,30 +478,90 @@ class MainActivity : Activity() {
     private fun photos(): List<File> =
         (photoDir.listFiles() ?: emptyArray()).filter { it.isFile && it.name.endsWith(".jpg") }.sortedBy { it.name }
 
-    /** Hiện ảnh kế tiếp (mờ dần), rồi hẹn 30 giây sau đổi ảnh. */
+    /** Sau 1 phút không ai bấm remote, ẩn đồng hồ và hàng ứng dụng để ngắm ảnh. */
+    private fun scheduleHide() {
+        handler.removeCallbacks(hideUi)
+        if (hasPhotos) handler.postDelayed(hideUi, IDLE_MS)
+    }
+
+    private fun setUiHidden(hidden: Boolean) {
+        if (uiHidden == hidden) return
+        uiHidden = hidden
+        overlay.animate().alpha(if (hidden) 0f else 1f).setDuration(if (hidden) 1500 else 250).start()
+        if (!hidden) {
+            if (currentFocus == null) tiles.getChildAt(0)?.requestFocus()
+            scheduleHide()
+        }
+    }
+
+    /** Hiện ảnh kế tiếp (mờ dần), rồi hẹn 30 giây sau đổi ảnh. Ảnh được dựng ở luồng phụ. */
     private fun showNextPhoto() {
         val list = photos()
+        hasPhotos = list.isNotEmpty()
         if (list.isEmpty()) {
             photoA.alpha = 0f
             photoB.alpha = 0f
             photoA.setImageDrawable(null)
             photoB.setImageDrawable(null)
-            scrim.visibility = View.GONE
+            scrimTop.visibility = View.GONE
+            scrimBottom.visibility = View.GONE
+            setUiHidden(false)
+            handler.removeCallbacks(hideUi)
             return
         }
-        scrim.visibility = View.VISIBLE
+        scrimTop.visibility = View.VISIBLE
+        scrimBottom.visibility = View.VISIBLE
+        scheduleHide()
         val file = list[photoIndex % list.size]
         photoIndex++
-        val bmp = decodeScaled(file, resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels)
-        if (bmp != null) {
-            val incoming = if (showingA) photoB else photoA
-            val outgoing = if (showingA) photoA else photoB
-            incoming.setImageBitmap(bmp)
-            incoming.animate().alpha(1f).setDuration(1200).start()
-            outgoing.animate().alpha(0f).setDuration(1200).start()
-            showingA = !showingA
-        }
+        val w = resources.displayMetrics.widthPixels
+        val h = resources.displayMetrics.heightPixels
+        Thread {
+            val bmp = composeFrame(file, w, h)
+            runOnUiThread {
+                if (isFinishing || bmp == null) return@runOnUiThread
+                val incoming = if (showingA) photoB else photoA
+                val outgoing = if (showingA) photoA else photoB
+                incoming.setImageBitmap(bmp)
+                incoming.animate().alpha(1f).setDuration(1200).start()
+                outgoing.animate().alpha(0f).setDuration(1200).start()
+                showingA = !showingA
+            }
+        }.start()
         if (list.size > 1) handler.postDelayed(nextPhoto, 30_000)
+    }
+
+    /**
+     * Dựng khung hình cỡ màn hình. Ảnh ngang phủ kín màn hình; ảnh dọc hiện đầy đủ ở giữa,
+     * hai bên lấp bằng chính ảnh đó phóng to, làm nhoè và tối đi.
+     */
+    private fun composeFrame(file: File, w: Int, h: Int): Bitmap? {
+        val src = decodeScaled(file, w, h) ?: return null
+        val screenRatio = w.toFloat() / h
+        val ratio = src.width.toFloat() / src.height
+        if (ratio >= screenRatio * 0.85f) return src
+        return try {
+            val out = Bitmap.createBitmap(w, h, Bitmap.Config.RGB_565)
+            val canvas = android.graphics.Canvas(out)
+            val paint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
+            // Nền nhoè: thu nhỏ ảnh xuống rất bé rồi phóng to lại.
+            val tiny = Bitmap.createScaledBitmap(src, maxOf(1, src.width / 24), maxOf(1, src.height / 24), true)
+            val cover = maxOf(w.toFloat() / tiny.width, h.toFloat() / tiny.height)
+            val bw = tiny.width * cover
+            val bh = tiny.height * cover
+            canvas.drawBitmap(tiny, null, android.graphics.RectF((w - bw) / 2, (h - bh) / 2, (w + bw) / 2, (h + bh) / 2), paint)
+            canvas.drawColor(0x8C000000.toInt())
+            tiny.recycle()
+            // Ảnh chính, vừa khít chiều cao màn hình.
+            val fit = minOf(w.toFloat() / src.width, h.toFloat() / src.height)
+            val fw = src.width * fit
+            val fh = src.height * fit
+            canvas.drawBitmap(src, null, android.graphics.RectF((w - fw) / 2, (h - fh) / 2, (w + fw) / 2, (h + fh) / 2), paint)
+            src.recycle()
+            out
+        } catch (e: Throwable) {
+            src
+        }
     }
 
     /** Đọc ảnh vừa đủ cỡ màn hình để không tốn bộ nhớ tivi. */
@@ -664,5 +754,6 @@ class MainActivity : Activity() {
     companion object {
         private const val REQ_STORAGE = 7
         private const val MAX_PHOTOS = 40
+        private const val IDLE_MS = 60_000L
     }
 }
