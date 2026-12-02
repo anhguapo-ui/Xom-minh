@@ -5,6 +5,9 @@
     <uses-feature android:name="android.software.leanback" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
 
+    <!-- Nhận ảnh gia đình gửi từ điện thoại trong cùng mạng WiFi. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <!-- Tự mở TV Gọn khi bật tivi. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 

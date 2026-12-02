@@ -488,6 +488,7 @@ class MainActivity : Activity() {
     private fun photoMenu() {
         val count = photos().size
         val items = arrayOf(
+            "Gửi ảnh từ điện thoại qua WiFi",
             "Lấy ảnh từ USB hoặc bộ nhớ tivi",
             "Xoá hết ảnh nền ($count ảnh)",
             "Đóng"
@@ -496,8 +497,9 @@ class MainActivity : Activity() {
             .setTitle("Ảnh nền gia đình")
             .setItems(items) { _, which ->
                 when (which) {
-                    0 -> importPhotos()
-                    1 -> {
+                    0 -> receiveFromPhone()
+                    1 -> importPhotos()
+                    2 -> {
                         photos().forEach { it.delete() }
                         photoIndex = 0
                         showNextPhoto()
@@ -539,8 +541,6 @@ class MainActivity : Activity() {
             return
         }
         Toast.makeText(this, "Đang tìm ảnh...", Toast.LENGTH_SHORT).show()
-        val maxW = 1920
-        val maxH = 1080
         Thread {
             val found = sourceFolders().flatMap { dir ->
                 (dir.listFiles() ?: emptyArray()).filter {
@@ -548,21 +548,9 @@ class MainActivity : Activity() {
                 }
             }.distinctBy { it.canonicalPath }.take(MAX_PHOTOS)
             var added = 0
-            var n = (photos().mapNotNull { it.nameWithoutExtension.toIntOrNull() }.maxOrNull() ?: 0) + 1
             for (src in found) {
                 if (photos().size >= MAX_PHOTOS) break
-                val bmp = decodeScaled(src, maxW, maxH) ?: continue
-                val fixed = rotateByExif(src, bmp)
-                try {
-                    FileOutputStream(File(photoDir, String.format(Locale.US, "%04d.jpg", n++))).use {
-                        fixed.compress(Bitmap.CompressFormat.JPEG, 88, it)
-                    }
-                    added++
-                } catch (e: Exception) {
-                    // Bỏ qua ảnh lỗi.
-                }
-                if (fixed !== bmp) fixed.recycle()
-                bmp.recycle()
+                if (savePhoto(src)) added++
             }
             runOnUiThread {
                 val msg = if (found.isEmpty()) {
@@ -575,6 +563,81 @@ class MainActivity : Activity() {
                 showNextPhoto()
             }
         }.start()
+    }
+
+    /** Thu nhỏ một ảnh, xoay đúng chiều, rồi lưu vào bộ nhớ riêng của app. */
+    @Synchronized
+    private fun savePhoto(src: File): Boolean {
+        if (photos().size >= MAX_PHOTOS) return false
+        val bmp = decodeScaled(src, 1920, 1080) ?: return false
+        val fixed = rotateByExif(src, bmp)
+        val n = (photos().mapNotNull { it.nameWithoutExtension.toIntOrNull() }.maxOrNull() ?: 0) + 1
+        val ok = try {
+            FileOutputStream(File(photoDir, String.format(Locale.US, "%04d.jpg", n))).use {
+                fixed.compress(Bitmap.CompressFormat.JPEG, 88, it)
+            }
+        } catch (e: Exception) {
+            false
+        }
+        if (fixed !== bmp) fixed.recycle()
+        bmp.recycle()
+        return ok
+    }
+
+    /** Gửi ảnh từ điện thoại: bật máy chủ nhỏ trên tivi trong lúc hộp thoại đang mở. */
+    private fun receiveFromPhone() {
+        val ip = PhotoServer.localIp()
+        if (ip == null) {
+            Toast.makeText(this, "Tivi chưa kết nối mạng WiFi", Toast.LENGTH_LONG).show()
+            return
+        }
+        val pin = (1000 + java.util.Random().nextInt(9000)).toString()
+        val info = text(22f).apply {
+            gravity = Gravity.CENTER
+            setLineSpacing(0f, 1.25f)
+            setPadding(dp(24), dp(16), dp(24), dp(8))
+        }
+        val count = text(20f, 0xFF86EFAC.toInt()).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(24), dp(4), dp(24), dp(16))
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(info)
+            addView(count)
+        }
+        var server: PhotoServer? = null
+        fun showCount() {
+            count.text = "Tivi đang có ${photos().size} / $MAX_PHOTOS ảnh"
+        }
+        server = PhotoServer(pin, File(cacheDir, "upload"), onPhoto = { tmp ->
+            val ok = savePhoto(tmp)
+            runOnUiThread {
+                showCount()
+                if (ok && photos().size == 1) {
+                    handler.removeCallbacks(nextPhoto)
+                    showNextPhoto()
+                }
+            }
+            ok
+        }, photoCount = { photos().size })
+        if (server?.start() != true) {
+            Toast.makeText(this, "Không mở được chức năng nhận ảnh", Toast.LENGTH_LONG).show()
+            return
+        }
+        val url = "$ip:${server?.port}/$pin"
+        info.text = "Trên điện thoại (cùng WiFi với tivi), mở trình duyệt và gõ:\n\n$url\n\nrồi bấm \"Chọn ảnh\"."
+        showCount()
+        dialog()
+            .setTitle("Gửi ảnh từ điện thoại")
+            .setView(box)
+            .setPositiveButton("Xong", null)
+            .setOnDismissListener {
+                server?.stop()
+                handler.removeCallbacks(nextPhoto)
+                showNextPhoto()
+            }
+            .show()
     }
 
     /** Ảnh chụp bằng điện thoại thường lưu hướng xoay riêng: xoay lại cho đúng chiều. */
