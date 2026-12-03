@@ -92,6 +92,7 @@ class MainActivity : Activity() {
     private lateinit var mapCard: View
     private lateinit var todayCard: View
     private lateinit var externalPanel: View
+    private lateinit var externalTitle: TextView
     private lateinit var headingChip: TextView
     private val mapControls = ArrayList<View>()
     private var lastBearing: Float? = null
@@ -483,7 +484,7 @@ class MainActivity : Activity() {
         todayCard = buildTodayCard()
         val music = buildMusicCard()
 
-        // Khung lớn: bản đồ (hoặc video), lớp YouTube, bảng SmartTube cửa sổ nổi và bảng trợ lý.
+        // Khung lớn: bản đồ (hoặc video), lớp YouTube, bảng app video cửa sổ nổi và bảng trợ lý.
         bigSlot = FrameLayout(this)
         videoLayer = buildVideoLayer()
         externalPanel = buildExternalPanel()
@@ -684,7 +685,7 @@ class MainActivity : Activity() {
         return card
     }
 
-    /** Bảng hiện ở khung lớn khi SmartTube đang chạy trong cửa sổ nổi phía trên. */
+    /** Bảng hiện ở khung lớn khi app video ngoài đang chạy trong cửa sổ nổi phía trên. */
     private fun buildExternalPanel(): View {
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -697,10 +698,11 @@ class MainActivity : Activity() {
             background = Ui.rounded(0xFFE53935.toInt(), u(5f).toFloat())
             setPadding(u(2f), u(2f), u(2f), u(2f))
         }, LinearLayout.LayoutParams(u(10f), u(10f)))
-        panel.addView(Ui.text(this, 18f, bold = true, center = true).apply {
+        externalTitle = Ui.text(this, 18f, bold = true, center = true).apply {
             px(unit * 3.6f)
-            text = "SmartTube đang mở ở cửa sổ nổi"
-        }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = u(2f) })
+            text = videoAppName() + " đang mở ở cửa sổ nổi"
+        }
+        panel.addView(externalTitle, LinearLayout.LayoutParams(-2, -2).apply { topMargin = u(2f) })
         panel.addView(Ui.text(this, 14f, Ui.TEXT_DIM, lines = 3, center = true).apply {
             px(unit * 2.8f)
             text = "Nếu cửa sổ bị che hoặc đã đóng, bấm \"Mở lại\". Chạm bản đồ nhỏ để quay về bản đồ lớn."
@@ -714,9 +716,9 @@ class MainActivity : Activity() {
             setOnClickListener { click() }
         }
         val h = u(8.5f)
-        row.addView(action("Mở lại", 0xFFE53935.toInt()) { smartTube()?.let { launchFloating(it) } }, LinearLayout.LayoutParams(-2, h))
+        row.addView(action("Mở lại", 0xFFE53935.toInt()) { videoApp()?.let { launchFloating(it) } }, LinearLayout.LayoutParams(-2, h))
         row.addView(action("Toàn màn hình", 0x33FFFFFF) {
-            smartTube()?.let { pkg -> packageManager.getLaunchIntentForPackage(pkg)?.let { open(it) } }
+            videoApp()?.let { pkg -> packageManager.getLaunchIntentForPackage(pkg)?.let { open(it) } }
         }, LinearLayout.LayoutParams(-2, h).apply { leftMargin = u(1.5f) })
         row.addView(action("Về bản đồ", 0x33FFFFFF) { showVideo(false) }, LinearLayout.LayoutParams(-2, h).apply { leftMargin = u(1.5f) })
         panel.addView(row, LinearLayout.LayoutParams(-2, -2).apply { topMargin = u(2.5f) })
@@ -832,9 +834,9 @@ class MainActivity : Activity() {
             showVideo(true)
             return
         }
-        val pkg = smartTube()
+        val pkg = videoApp()
         if (pkg == null) {
-            toast("Chưa cài SmartTube nên mở YouTube ngay trong CarDash")
+            toast("Chưa cài LibreTube / NewPipe / SmartTube nên mở YouTube ngay trong CarDash")
             showVideo(true)
             return
         }
@@ -848,17 +850,23 @@ class MainActivity : Activity() {
             return
         }
         topMode = TOP_EXTERNAL
+        externalTitle.text = appLabel(pkg) + " đang mở ở cửa sổ nổi"
         placeCards()
         bigSlot.post { launchFloating(pkg) }
     }
 
-    private fun smartTube(): String? = SMARTTUBE.firstOrNull { packageManager.getLaunchIntentForPackage(it) != null }
+    /** App video sẽ mở: app anh đã chọn, nếu chưa chọn (hoặc đã gỡ) thì app cài sẵn đầu tiên theo thứ tự ưu tiên. */
+    private fun videoApp(): String? =
+        prefs.videoApp.takeIf { it.isNotEmpty() && installed(it) }
+            ?: VIDEO_APPS.firstOrNull { installed(it) }
+
+    private fun videoAppName(): String = videoApp()?.let { appLabel(it) } ?: "app video"
 
     private fun freeformSupported(): Boolean =
         packageManager.hasSystemFeature(PackageManager.FEATURE_FREEFORM_WINDOW_MANAGEMENT) ||
             Settings.Global.getInt(contentResolver, "enable_freeform_support", 0) != 0
 
-    /** Mở SmartTube thành cửa sổ nổi đặt đúng vào khung lớn, bản đồ nhỏ và nhạc vẫn thấy bên dưới. */
+    /** Mở app video thành cửa sổ nổi đặt đúng vào khung lớn, bản đồ nhỏ và nhạc vẫn thấy bên dưới. */
     private fun launchFloating(pkg: String) {
         val intent = packageManager.getLaunchIntentForPackage(pkg) ?: return
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -877,22 +885,31 @@ class MainActivity : Activity() {
         try {
             startActivity(intent, options.toBundle())
         } catch (e: Exception) {
-            toast("Không mở được SmartTube ở cửa sổ nổi")
+            toast("Không mở được " + appLabel(pkg) + " ở cửa sổ nổi")
             showVideo(false)
         }
     }
 
     private fun chooseVideoMode() {
+        val app = videoAppName()
         val names = arrayOf(
             "YouTube ngay trong CarDash (ổn định)",
-            "SmartTube cửa sổ nổi (thử nghiệm, cần lệnh ADB)",
-            "SmartTube toàn màn hình"
+            "$app cửa sổ nổi (thử nghiệm, cần lệnh ADB)",
+            "$app toàn màn hình",
+            "Chọn app video (LibreTube, NewPipe, SmartTube…)"
         )
         AlertDialog.Builder(this)
             .setTitle("Nút Play mở video bằng")
             .setSingleChoiceItems(names, prefs.videoMode.coerceIn(0, 2)) { d, which ->
-                prefs.videoMode = which
                 d.dismiss()
+                if (which == 3) {
+                    pickVideoApp()
+                    return@setSingleChoiceItems
+                }
+                prefs.videoMode = which
+                if (which != VIDEO_WEB && videoApp() == null) {
+                    toast("Chưa cài LibreTube, NewPipe hay SmartTube trên đầu xe")
+                }
                 if (which == VIDEO_FLOAT && !freeformSupported()) {
                     AlertDialog.Builder(this)
                         .setTitle("Cần bật cửa sổ nổi")
@@ -905,6 +922,25 @@ class MainActivity : Activity() {
                         .setPositiveButton("Đã hiểu", null)
                         .show()
                 }
+            }
+            .show()
+    }
+
+    /** Chọn app video khi máy cài nhiều app; "Tự chọn" theo thứ tự LibreTube → NewPipe → SmartTube. */
+    private fun pickVideoApp() {
+        val apps = VIDEO_APPS.filter { installed(it) }
+        if (apps.isEmpty()) {
+            toast("Chưa cài LibreTube, NewPipe hay SmartTube trên đầu xe")
+            return
+        }
+        val names = arrayOf("Tự chọn (" + appLabel(apps[0]) + ")") + apps.map { appLabel(it) }.toTypedArray()
+        val current = apps.indexOf(prefs.videoApp) + 1
+        AlertDialog.Builder(this)
+            .setTitle("App video cho nút Play")
+            .setSingleChoiceItems(names, current) { d, which ->
+                prefs.videoApp = if (which == 0) "" else apps[which - 1]
+                d.dismiss()
+                chooseVideoMode()
             }
             .show()
     }
@@ -2002,7 +2038,7 @@ class MainActivity : Activity() {
             "Cài đặt hệ thống",
             if (prefs.geminiKey.isEmpty()) "Khoá Gemini: chưa nhập" else "Khoá Gemini: đã nhập",
             "Hỏi trợ lý bằng cách gõ chữ",
-            "Nút Play mở: " + arrayOf("YouTube trong CarDash", "SmartTube cửa sổ nổi", "SmartTube toàn màn hình")[prefs.videoMode.coerceIn(0, 2)],
+            "Nút Play mở: " + arrayOf("YouTube trong CarDash", videoAppName() + " cửa sổ nổi", videoAppName() + " toàn màn hình")[prefs.videoMode.coerceIn(0, 2)],
             "Chạm bản đồ mở: " + arrayOf("tự chọn (mất mạng → Organic Maps)", "Google Maps", "Organic Maps")[prefs.mapApp.coerceIn(0, 2)],
             "App nhạc Bluetooth: " + (prefs.btPackage.takeIf { it.isNotEmpty() }?.let { appLabel(it) } ?: "tự nhận"),
             "Tìm lại nhạc trong máy (" + local.tracks.size + " bài)",
@@ -2148,9 +2184,13 @@ class MainActivity : Activity() {
         private const val GOOGLE_MAPS = "com.google.android.apps.maps"
         private const val YT_MUSIC = "com.google.android.apps.youtube.music"
         private val ORGANIC_MAPS = listOf("app.organicmaps", "app.comaps.fdroid", "app.comaps", "com.mapswithme.maps.pro")
-        private val SMARTTUBE = listOf(
-            "com.liskovsoft.smarttubetv.beta", "com.liskovsoft.smarttubetv",
-            "org.smarttube.stable", "org.smarttube.beta", "org.smarttube.android"
+        /** App xem YouTube bên ngoài, theo thứ tự ưu tiên: hợp màn cảm ứng trước, SmartTube (làm cho TV) sau. */
+        private val VIDEO_APPS = listOf(
+            "com.github.libretube",
+            "org.schabi.newpipe",
+            "org.polymorphicshade.tubular",
+            "org.smarttube.stable", "com.liskovsoft.smarttubetv",
+            "org.smarttube.beta", "com.liskovsoft.smarttubetv.beta", "org.smarttube.android"
         )
     }
 }
