@@ -128,7 +128,6 @@ class MainActivity : Activity() {
     private lateinit var toggle: ImageView
     private lateinit var map: MapView
     private lateinit var recenter: ImageView
-    private lateinit var speedText: TextView
     private lateinit var mapStatus: TextView
     private lateinit var weatherIcon: ImageView
     private lateinit var weatherTemp: TextView
@@ -399,7 +398,7 @@ class MainActivity : Activity() {
         content.addView(dashPage, FrameLayout.LayoutParams(-1, -1))
         content.addView(gridPage, FrameLayout.LayoutParams(-1, -1))
         val dock = buildDock()
-        val dockSize = u(12f)
+        val dockSize = u(9.5f)
         if (landscape) {
             root.addView(dock, LinearLayout.LayoutParams(dockSize, -1).apply { rightMargin = gap })
             root.addView(content, LinearLayout.LayoutParams(0, -1, 1f))
@@ -442,10 +441,10 @@ class MainActivity : Activity() {
             orientation = if (landscape) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             background = Ui.glass(radius, hairline)
-            val pad = u(1.2f)
+            val pad = u(0.9f)
             setPadding(pad, pad, pad, pad)
         }
-        val cell = u(9f)
+        val cell = u(7.4f)
         toggle = iconButton(Glyph.GRID, cell).apply {
             contentDescription = "Chuyển giữa trang chính và danh sách ứng dụng"
             setOnClickListener { showPage(!showGrid) }
@@ -454,7 +453,7 @@ class MainActivity : Activity() {
         dock.addView(toggle, LinearLayout.LayoutParams(cell, cell))
 
         // Màn ngang thấp có thể không đủ chỗ cho cả 8 ô.
-        val room = if (landscape) ((areaH / unit - 16f) / 10f).toInt() else Prefs.SLOTS
+        val room = if (landscape) ((areaH / unit - 13f) / 8.5f).toInt() else Prefs.SLOTS
         val count = room.coerceIn(3, Prefs.SLOTS)
         dockSlots.clear()
         for (i in 0 until count) {
@@ -601,7 +600,7 @@ class MainActivity : Activity() {
             setOnClickListener { map.recenter() }
         }
         card.addView(recenter, FrameLayout.LayoutParams(btn, btn, Gravity.BOTTOM or Gravity.END).apply {
-            setMargins(m, m, m + (u(13f) - btn) / 2, m + u(13f) + u(1.5f))
+            setMargins(m, m, m, m)
         })
 
         // Nút gọi trợ lý giọng nói; nhấn giữ để gõ yêu cầu bằng chữ.
@@ -633,27 +632,6 @@ class MainActivity : Activity() {
             setMargins(m, m, m, m)
         })
         mapControls.add(zoom)
-
-        // Huy hiệu tốc độ.
-        val badge = u(13f)
-        val speed = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(0xF2101318.toInt())
-                setStroke(maxOf(2, u(0.5f)), Ui.accent)
-            }
-        }
-        speedText = Ui.text(this, 22f, bold = true, center = true).apply { px(unit * 5f) }
-        speed.addView(speedText, LinearLayout.LayoutParams(-2, -2))
-        speed.addView(
-            Ui.text(this, 10f, Ui.TEXT_DIM, center = true).apply { px(unit * 2.1f); text = "km/h" },
-            LinearLayout.LayoutParams(-2, -2)
-        )
-        card.addView(speed, FrameLayout.LayoutParams(badge, badge, Gravity.BOTTOM or Gravity.END).apply {
-            setMargins(m, m, m, m)
-        })
 
         // Dòng trạng thái: chuyến đi, hoặc nhắc cấp quyền / chờ GPS.
         mapStatus = Ui.text(this, 13f, center = true).apply {
@@ -836,7 +814,7 @@ class MainActivity : Activity() {
         }
         val pkg = videoApp()
         if (pkg == null) {
-            toast("Chưa cài LibreTube / NewPipe / SmartTube nên mở YouTube ngay trong CarDash")
+            toast("Chưa cài app YouTube nên mở YouTube ngay trong CarDash")
             showVideo(true)
             return
         }
@@ -845,8 +823,8 @@ class MainActivity : Activity() {
             return
         }
         if (!freeformSupported()) {
-            toast("Đầu xe chưa bật cửa sổ nổi (cần lệnh ADB). Tạm mở YouTube trong CarDash.")
-            showVideo(true)
+            // Máy không có cửa sổ nổi (ví dụ Android 8 bị khoá ADB): mở app toàn màn hình.
+            packageManager.getLaunchIntentForPackage(pkg)?.let { open(it) }
             return
         }
         topMode = TOP_EXTERNAL
@@ -896,7 +874,7 @@ class MainActivity : Activity() {
             "YouTube ngay trong CarDash (ổn định)",
             "$app cửa sổ nổi (thử nghiệm, cần lệnh ADB)",
             "$app toàn màn hình",
-            "Chọn app video (LibreTube, NewPipe, SmartTube…)"
+            "Chọn app video (YouTube, LibreTube, NewPipe…)"
         )
         AlertDialog.Builder(this)
             .setTitle("Nút Play mở video bằng")
@@ -908,7 +886,7 @@ class MainActivity : Activity() {
                 }
                 prefs.videoMode = which
                 if (which != VIDEO_WEB && videoApp() == null) {
-                    toast("Chưa cài LibreTube, NewPipe hay SmartTube trên đầu xe")
+                    toast("Chưa cài app YouTube nào trên đầu xe")
                 }
                 if (which == VIDEO_FLOAT && !freeformSupported()) {
                     AlertDialog.Builder(this)
@@ -926,11 +904,11 @@ class MainActivity : Activity() {
             .show()
     }
 
-    /** Chọn app video khi máy cài nhiều app; "Tự chọn" theo thứ tự LibreTube → NewPipe → SmartTube. */
+    /** Chọn app video khi máy cài nhiều app; "Tự chọn" theo thứ tự YouTube → LibreTube → NewPipe → SmartTube. */
     private fun pickVideoApp() {
         val apps = VIDEO_APPS.filter { installed(it) }
         if (apps.isEmpty()) {
-            toast("Chưa cài LibreTube, NewPipe hay SmartTube trên đầu xe")
+            toast("Chưa cài app YouTube nào trên đầu xe")
             return
         }
         val names = arrayOf("Tự chọn (" + appLabel(apps[0]) + ")") + apps.map { appLabel(it) }.toTypedArray()
@@ -1229,7 +1207,6 @@ class MainActivity : Activity() {
             map.setLocation(loc.latitude, loc.longitude, location.bearing)
             weather.refresh(loc.latitude, loc.longitude)
         }
-        speedText.text = location.speedKmh.toInt().toString()
         val compact = topMode != TOP_MAP
         val status = when {
             !location.hasPermission() -> "Chạm để bật định vị"
@@ -1280,16 +1257,37 @@ class MainActivity : Activity() {
 
     /** Đoán app nhạc Bluetooth của đầu xe (mỗi hãng đặt tên một kiểu), hoặc app người dùng đã chọn. */
     private fun isBluetooth(pkg: String): Boolean {
-        if (pkg == prefs.btPackage) return true
+        if (pkg == prefs.btPackage || pkg in BT_APPS) return true
         val p = pkg.lowercase()
         return "bluetooth" in p || "btmusic" in p || "bt.music" in p || "a2dp" in p ||
-            "btplayer" in p || p.endsWith(".bt") || ".bt." in p
+            "btplayer" in p || "btav" in p || p.endsWith(".bt") || ".bt." in p
     }
 
-    private fun isOther(pkg: String) = !isBluetooth(pkg) && !isYtMusic(pkg)
+    private fun looksLikeBtLabel(label: String): Boolean {
+        val l = label.lowercase()
+        return "bluetooth" in l || "blue tooth" in l || l == "bt" || l.startsWith("bt ") || " bt" in l
+    }
+
+    /**
+     * App Bluetooth riêng của màn Android độ (nghe gọi, nhạc qua chip Bluetooth của màn).
+     * Ưu tiên app anh đã chọn, rồi app có tên "nhạc / music", rồi app Bluetooth bất kỳ.
+     */
+    private fun btApp(): AppEntry? {
+        repo.all.firstOrNull { it.pkg == prefs.btPackage }?.let { return it }
+        val list = repo.all.filter { it.pkg != packageName && (isBluetooth(it.pkg) || looksLikeBtLabel(it.label)) }
+        return list.firstOrNull { a ->
+            val l = a.label.lowercase()
+            "nhạc" in l || "music" in l || "audio" in l || "btav" in a.pkg || "music" in a.pkg
+        } ?: list.firstOrNull()
+    }
+
+    private fun isOther(pkg: String) = !isBluetooth(pkg) && !isYtMusic(pkg) && pkg != btApp()?.pkg
 
     private fun controllerOf(src: Int) = when (src) {
-        SRC_BT -> media.find(::isBluetooth)
+        SRC_BT -> {
+            val app = btApp()?.pkg
+            media.find { it == app || isBluetooth(it) }
+        }
         SRC_YTM -> media.find(::isYtMusic)
         SRC_OTHER -> media.find(::isOther)
         else -> null
@@ -1397,12 +1395,13 @@ class MainActivity : Activity() {
                 title = MediaCenter.title(c) ?: appLabel(c.packageName)
                 artist = MediaCenter.artist(c) ?: ""
                 art = MediaCenter.art(c)
+            } else if (source == SRC_BT) {
+                val app = btApp()
+                title = "Nhạc Bluetooth của màn"
+                artist = if (app != null) "Chạm để mở " + app.label else "Chạm để chọn app Bluetooth"
             } else if (!media.hasAccess()) {
                 title = sourceLabel.text.toString()
                 artist = "Chạm để cấp quyền điều khiển nhạc"
-            } else if (source == SRC_BT) {
-                title = "Chưa có nhạc Bluetooth"
-                artist = "Nối điện thoại rồi bấm phát"
             } else if (source == SRC_YTM) {
                 title = "YouTube Music"
                 artist = if (installed(YT_MUSIC)) "Bấm phát để nghe tiếp" else "Chưa cài trên đầu xe"
@@ -1447,6 +1446,14 @@ class MainActivity : Activity() {
                     else -> local.playPause()
                 }
             }
+            SRC_BT -> {
+                val c = controllerOf(source)
+                when {
+                    c != null -> media.playPause(c)
+                    btApp() == null -> startSource(SRC_BT)
+                    else -> btKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+                }
+            }
             else -> {
                 val c = controllerOf(source)
                 if (c != null) media.playPause(c) else startSource(source)
@@ -1455,35 +1462,51 @@ class MainActivity : Activity() {
     }
 
     private fun musicNext() {
-        if (source == SRC_LOCAL) local.next() else controllerOf(source)?.let { media.next(it) } ?: startSource(source)
+        when {
+            source == SRC_LOCAL -> local.next()
+            controllerOf(source) != null -> media.next(controllerOf(source))
+            source == SRC_BT -> btKey(KeyEvent.KEYCODE_MEDIA_NEXT)
+            else -> startSource(source)
+        }
     }
 
     private fun musicPrevious() {
-        if (source == SRC_LOCAL) local.previous() else controllerOf(source)?.let { media.previous(it) } ?: startSource(source)
+        when {
+            source == SRC_LOCAL -> local.previous()
+            controllerOf(source) != null -> media.previous(controllerOf(source))
+            source == SRC_BT -> btKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+            else -> startSource(source)
+        }
+    }
+
+    /**
+     * App Bluetooth của màn độ thường không báo tên bài ra ngoài, nhưng vẫn nghe phím media
+     * của hệ thống (như nút vô lăng). Tắt hẳn trình phát trong máy trước để phím không bị nó giữ lấy.
+     */
+    private var btHinted = false
+
+    private fun btKey(code: Int) {
+        local.park()
+        media.key(code)
+        if (!btHinted) {
+            btHinted = true
+            toast("Đã gửi lệnh tới nhạc Bluetooth. Chưa có tiếng thì chạm vào tên bài để mở app Bluetooth.")
+        }
     }
 
     /** Nguồn chưa có phiên phát nhạc: mở app tương ứng để bắt đầu. */
     private fun startSource(src: Int) {
+        if (src == SRC_BT) {
+            val app = btApp()
+            if (app != null) launch(app) else pickBluetoothApp()
+            return
+        }
         if (!media.hasAccess()) {
             open(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
             toast("Bật quyền cho CarDash để điều khiển nhạc")
             return
         }
         when (src) {
-            SRC_BT -> {
-                val app = prefs.btPackage.takeIf { installed(it) }
-                    ?: repo.all.firstOrNull { a ->
-                        val label = a.label.lowercase()
-                        isBluetooth(a.pkg) || "bluetooth" in label || "bt music" in label ||
-                            "nhạc bluetooth" in label
-                    }?.pkg
-                if (app != null) {
-                    packageManager.getLaunchIntentForPackage(app)?.let { open(it) }
-                } else {
-                    open(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
-                    toast("Nối điện thoại với đầu xe qua Bluetooth rồi phát nhạc trên điện thoại")
-                }
-            }
             SRC_YTM -> {
                 if (!installed(YT_MUSIC)) {
                     open(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$YT_MUSIC")))
@@ -1521,6 +1544,10 @@ class MainActivity : Activity() {
     private fun openSourceApp() {
         if (source == SRC_LOCAL) {
             showTrackList()
+            return
+        }
+        if (source == SRC_BT && controllerOf(SRC_BT) == null) {
+            startSource(SRC_BT)
             return
         }
         if (!media.hasAccess()) {
@@ -1949,7 +1976,8 @@ class MainActivity : Activity() {
             "Ghim vào thanh dock",
             if (hidden) "Hiện lại trong danh sách" else "Ẩn khỏi danh sách",
             "Thông tin ứng dụng",
-            "Gỡ cài đặt"
+            "Gỡ cài đặt",
+            if (prefs.btPackage == app.pkg) "Đang là app nhạc Bluetooth của thẻ nhạc" else "Dùng làm app Bluetooth cho thẻ nhạc"
         )
         AlertDialog.Builder(this)
             .setTitle(app.label)
@@ -1964,6 +1992,13 @@ class MainActivity : Activity() {
                         Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + app.pkg))
                     )
                     3 -> open(Intent(Intent.ACTION_DELETE, Uri.parse("package:" + app.pkg)))
+                    4 -> {
+                        prefs.btPackage = app.pkg
+                        source = SRC_BT
+                        prefs.musicSource = SRC_BT
+                        updateMedia()
+                        toast("Thẻ nhạc trang Bluetooth sẽ dùng " + app.label)
+                    }
                 }
             }
             .show()
@@ -2104,7 +2139,8 @@ class MainActivity : Activity() {
 
     /** Chọn app nhạc Bluetooth của đầu xe khi CarDash đoán sai. */
     private fun pickBluetoothApp() {
-        val apps = repo.all.sortedBy { it.label.lowercase() }
+        val apps = repo.all.filter { it.pkg != packageName }
+            .sortedWith(compareBy({ !(isBluetooth(it.pkg) || looksLikeBtLabel(it.label)) }, { it.label.lowercase() }))
         val names = arrayOf("Tự nhận (mặc định)") + apps.map { it.label }.toTypedArray()
         AlertDialog.Builder(this)
             .setTitle("App nhạc Bluetooth của đầu xe")
@@ -2183,9 +2219,17 @@ class MainActivity : Activity() {
 
         private const val GOOGLE_MAPS = "com.google.android.apps.maps"
         private const val YT_MUSIC = "com.google.android.apps.youtube.music"
+
+        /** App Bluetooth của các hãng màn Android độ hay gặp (FYT, Microntek, HZBHD, Autochips…). */
+        private val BT_APPS = setOf(
+            "com.syu.bt", "com.syu.btav", "com.microntek.bluetooth", "com.microntek.btmusic",
+            "com.hzbhd.bluetooth", "com.hzbhd.btmusic", "com.autochips.bluetooth", "com.nwd.bt", "com.nwd.btmusic"
+        )
         private val ORGANIC_MAPS = listOf("app.organicmaps", "app.comaps.fdroid", "app.comaps", "com.mapswithme.maps.pro")
         /** App xem YouTube bên ngoài, theo thứ tự ưu tiên: hợp màn cảm ứng trước, SmartTube (làm cho TV) sau. */
         private val VIDEO_APPS = listOf(
+            "com.google.android.youtube",
+            "app.revanced.android.youtube",
             "com.github.libretube",
             "org.schabi.newpipe",
             "org.polymorphicshade.tubular",

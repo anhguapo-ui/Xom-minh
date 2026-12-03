@@ -241,6 +241,15 @@ class LocalPlayer(private val ctx: Context, private val onChange: () -> Unit) {
         } else play(index - 1)
     }
 
+    /** Nhường hẳn phím media cho app khác: dừng, nhớ chỗ đang nghe, tắt phiên phát. Bấm phát lại sẽ nghe tiếp. */
+    fun park() {
+        if (player == null) return
+        pause()
+        releasePlayer()
+        session.isActive = false
+        onChange()
+    }
+
     fun release() {
         pause()
         releasePlayer()

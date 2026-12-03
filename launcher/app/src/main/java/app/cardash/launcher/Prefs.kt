@@ -66,9 +66,9 @@ class Prefs(ctx: Context) {
         get() = sp.getBoolean("askedDefault", false)
         set(v) = sp.edit().putBoolean("askedDefault", v).apply()
 
-    /** Nút Play trên bản đồ: 0 YouTube ngay trong CarDash, 1 app video ngoài ở cửa sổ nổi, 2 app video ngoài toàn màn hình. */
+    /** Nút Play trên bản đồ (mặc định 2: mở app YouTube): 0 YouTube ngay trong CarDash, 1 app video ngoài ở cửa sổ nổi, 2 app video ngoài toàn màn hình. */
     var videoMode: Int
-        get() = sp.getInt("videoMode", 0)
+        get() = sp.getInt("videoMode", 2)
         set(v) = sp.edit().putInt("videoMode", v).apply()
 
     /** App video ngoài cho nút Play (LibreTube, NewPipe, SmartTube…); rỗng thì tự chọn theo thứ tự ưu tiên. */
