@@ -78,6 +78,7 @@ class ScreenshotTest {
         addApp("com.google.android.youtube.tv", "YouTube")
         addApp("com.viettel.tv360", "TV360")
         addApp("com.netflix.ninja", "Netflix")
+        addApp("com.teamsmart.videomanager.tv", "SmartTube")
         val a = Robolectric.buildActivity(MainActivity::class.java).setup().get()
         shot(a, "tv-1-home")
     }

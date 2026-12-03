@@ -273,20 +273,44 @@ class MainActivity : Activity() {
         return seen.values.sortedWith { a, b -> collator.compare(a.label, b.label) }
     }
 
-    /** Gói được ghim lên màn hình chính. Lần đầu tự tìm YouTube và TV360. */
+    /** Ứng dụng xem YouTube có trên tivi: ưu tiên SmartTube (không quảng cáo), rồi YouTube. */
+    private fun youtubeApp(apps: List<AppEntry>): AppEntry? =
+        SMARTTUBE.firstNotNullOfOrNull { p -> apps.firstOrNull { it.pkg == p } }
+            ?: apps.firstOrNull { it.pkg == YOUTUBE_TV }
+            ?: apps.firstOrNull { it.label.equals("YouTube", ignoreCase = true) || it.label.contains("SmartTube", ignoreCase = true) }
+
+    /** Danh sách ứng dụng kèm ô Karaoke (chỉ khi tivi có app xem YouTube để mở). */
+    private fun withKaraoke(apps: List<AppEntry>): List<AppEntry> {
+        if (youtubeApp(apps) == null) return apps
+        return listOf(AppEntry(KARAOKE, "Karaoke", KaraokeDrawable(), null)) + apps
+    }
+
+    /** Gói được ghim lên màn hình chính. Lần đầu tự tìm YouTube (hoặc SmartTube), TV360 và thêm ô Karaoke. */
     private fun favorites(apps: List<AppEntry>): List<String> {
+        val hasKaraoke = youtubeApp(apps) != null
         val saved = prefs.getString("favorites", null)
-        if (saved != null) return saved.split(',').filter { it.isNotBlank() }
+        if (saved != null) {
+            val list = saved.split(',').filter { it.isNotBlank() }.toMutableList()
+            // Bản cũ chưa có ô Karaoke: tự thêm một lần, sau đó tôn trọng lựa chọn của phụ huynh.
+            if (hasKaraoke && !prefs.getBoolean("karaokeOffered", false)) {
+                if (KARAOKE !in list && list.size < 6) list.add(KARAOKE)
+                prefs.edit().putBoolean("karaokeOffered", true).apply()
+                saveFavorites(list)
+            }
+            return list
+        }
         val picks = ArrayList<String>()
-        val youtube = apps.firstOrNull { it.pkg == "com.google.android.youtube.tv" }
-            ?: apps.firstOrNull { it.label.equals("YouTube", ignoreCase = true) }
-        youtube?.let { picks.add(it.pkg) }
+        youtubeApp(apps)?.let { picks.add(it.pkg) }
         val tv360 = apps.firstOrNull {
             it.label.replace(" ", "").contains("TV360", ignoreCase = true) || it.pkg.contains("tv360", ignoreCase = true)
         }
         tv360?.let { picks.add(it.pkg) }
+        if (hasKaraoke) picks.add(KARAOKE)
         // Chỉ lưu khi đã tìm đủ, để lần sau cài thêm TV360 vẫn tự hiện.
-        if (picks.size == 2) saveFavorites(picks)
+        if (tv360 != null && picks.size >= 2) {
+            prefs.edit().putBoolean("karaokeOffered", true).apply()
+            saveFavorites(picks)
+        }
         return picks
     }
 
@@ -296,7 +320,7 @@ class MainActivity : Activity() {
 
     private fun refreshTiles() {
         val apps = allApps()
-        val byPkg = apps.associateBy { it.pkg }
+        val byPkg = withKaraoke(apps).associateBy { it.pkg }
         val shown = favorites(apps).mapNotNull { byPkg[it] }
         val focusedPkg = (currentFocus?.tag as? String)
         tiles.removeAllViews()
@@ -372,6 +396,10 @@ class MainActivity : Activity() {
     }
 
     private fun launch(pkg: String) {
+        if (pkg == KARAOKE) {
+            openKaraoke()
+            return
+        }
         val intent = packageManager.getLeanbackLaunchIntentForPackage(pkg)
             ?: packageManager.getLaunchIntentForPackage(pkg)
         if (intent == null) {
@@ -453,12 +481,13 @@ class MainActivity : Activity() {
     }
 
     private fun chooseFavorites() {
-        val apps = allApps()
-        val current = favorites(apps).toMutableList()
+        val installed = allApps()
+        val current = favorites(installed).toMutableList()
+        val apps = withKaraoke(installed)
         val checked = BooleanArray(apps.size) { apps[it].pkg in current }
         dialog()
             .setTitle("Chọn ứng dụng (tối đa 6)")
-            .setMultiChoiceItems(apps.map { it.label }.toTypedArray(), checked) { _, which, isChecked ->
+            .setMultiChoiceItems(apps.map { if (it.pkg == KARAOKE) "🎤 Karaoke (mở YouTube tìm bài karaoke)" else it.label }.toTypedArray(), checked) { _, which, isChecked ->
                 checked[which] = isChecked
             }
             .setPositiveButton("Lưu") { _, _ ->
@@ -471,6 +500,36 @@ class MainActivity : Activity() {
             }
             .setNegativeButton("Huỷ", null)
             .show()
+    }
+
+    // ---------- Karaoke ----------
+
+    /** Mở SmartTube (hoặc YouTube) ở trang tìm kiếm "karaoke". Thử lần lượt nhiều cách vì mỗi app nhận lệnh khác nhau. */
+    private fun openKaraoke() {
+        val target = youtubeApp(allApps())?.pkg
+        if (target == null) {
+            Toast.makeText(this, "Cần cài SmartTube hoặc YouTube để hát karaoke", Toast.LENGTH_LONG).show()
+            return
+        }
+        val query = "karaoke"
+        val attempts = listOf(
+            Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://www.youtube.com/results?search_query=$query")).setPackage(target),
+            Intent(Intent.ACTION_SEARCH).setPackage(target).putExtra(android.app.SearchManager.QUERY, query),
+            Intent("android.search.action.GLOBAL_SEARCH").setPackage(target).putExtra(android.app.SearchManager.QUERY, query)
+        )
+        for (intent in attempts) {
+            if (packageManager.resolveActivity(intent, 0) == null) continue
+            try {
+                startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                Toast.makeText(this, "Gõ hoặc nói thêm tên bài hát để tìm bản karaoke", Toast.LENGTH_LONG).show()
+                return
+            } catch (e: Exception) {
+                // Thử cách tiếp theo.
+            }
+        }
+        // Không mở thẳng trang tìm kiếm được: mở app rồi nhắc cách tìm.
+        launch(target)
+        Toast.makeText(this, "Vào mục Tìm kiếm, gõ \"karaoke\" và tên bài hát", Toast.LENGTH_LONG).show()
     }
 
     // ---------- Ảnh nền gia đình ----------
@@ -755,5 +814,9 @@ class MainActivity : Activity() {
         private const val REQ_STORAGE = 7
         private const val MAX_PHOTOS = 40
         private const val IDLE_MS = 60_000L
+        private const val KARAOKE = "tvgon:karaoke"
+        private const val YOUTUBE_TV = "com.google.android.youtube.tv"
+        /** SmartTube bản ổn định và bản beta (tên gói theo các bản phát hành của tác giả). */
+        private val SMARTTUBE = listOf("com.teamsmart.videomanager.tv", "com.liskovsoft.smarttubetv.beta", "com.liskovsoft.smarttubetv")
     }
 }
