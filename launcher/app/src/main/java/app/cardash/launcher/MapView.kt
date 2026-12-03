@@ -17,6 +17,7 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.animation.LinearInterpolator
 import java.io.File
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
@@ -27,17 +28,27 @@ import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.ln
+import kotlin.math.sin
 import kotlin.math.sinh
 import kotlin.math.tan
 
 /**
  * Bản đồ nền tối vẽ từ ô ảnh OpenStreetMap, có mũi tên vị trí hiện tại.
  * Khi đang bám theo xe, bản đồ trượt mượt và (tuỳ chọn) xoay theo hướng chạy.
- * Kéo để xem chỗ khác, chạm để gọi [onTap]. Ô ảnh được lưu đệm trên máy.
+ * Kéo để xem chỗ khác, chạm để gọi [onTap].
+ *
+ * Chạy được khi mất mạng: ô ảnh đã xem được giữ lâu dài trên máy (tối đa khoảng 300 MB),
+ * chỗ chưa có ô ảnh thì vẽ lưới, luôn vẽ vệt đường xe vừa đi, và khi gần như không còn
+ * ô ảnh nào thì hiện vòng la bàn quanh xe để vẫn biết hướng chạy.
  */
 class MapView(ctx: Context) : View(ctx) {
     var onTap: (() -> Unit)? = null
     var onFollowChanged: ((Boolean) -> Unit)? = null
+    /** Báo khi mất / có lại mạng tải bản đồ. */
+    var onOfflineChanged: ((Boolean) -> Unit)? = null
+    /** true khi lần tải ô ảnh gần nhất thất bại vì không có mạng. */
+    var offline = false
+        private set
     var accent = Ui.accent
     var headingUp = true
         set(value) {
@@ -76,7 +87,32 @@ class MapView(ctx: Context) : View(ctx) {
     private val pending = HashSet<String>()
     private val failedAt = HashMap<String, Long>()
     private val pool = Executors.newFixedThreadPool(3)
-    private val tileDir = File(ctx.cacheDir, "tiles")
+    private val tileDir = File(ctx.filesDir, "tiles")
+    private var written = 0
+
+    // Vệt đường xe đã đi (kinh độ, vĩ độ xen kẽ), giữ khoảng 3000 điểm gần nhất.
+    private val trail = ArrayList<Double>()
+    private val trailPath = Path()
+    private val trailPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val gridPaint = Paint().apply {
+        style = Paint.Style.STROKE
+        color = 0x1FFFFFFF
+    }
+    private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        isFakeBoldText = true
+    }
+
+    init {
+        // Bản cũ lưu ô ảnh ở bộ nhớ đệm (hệ thống có thể xoá bất cứ lúc nào): chuyển sang chỗ lâu dài.
+        val old = File(ctx.cacheDir, "tiles")
+        if (old.isDirectory && !tileDir.exists()) old.renameTo(tileDir)
+    }
     private val rect = RectF()
     private val decode = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.RGB_565 }
 
@@ -104,6 +140,7 @@ class MapView(ctx: Context) : View(ctx) {
     /** [bearing] là hướng xe tính bằng độ, null nếu chưa biết. */
     fun setLocation(lat: Double, lon: Double, bearing: Float?) {
         if (bearing != null) hasHeading = true
+        addTrail(lat, lon)
         val jump = shownLat.isNaN() || abs(lat - shownLat) > 0.005 || abs(lon - shownLon) > 0.005
         if (jump) {
             glide.cancel()
@@ -138,6 +175,21 @@ class MapView(ctx: Context) : View(ctx) {
             centerLon = shownLon
         }
         invalidate()
+    }
+
+    private fun addTrail(lat: Double, lon: Double) {
+        val n = trail.size
+        if (n >= 2) {
+            val dLat = (lat - trail[n - 2]) * 111_000.0
+            val dLon = (lon - trail[n - 1]) * 111_000.0 * cos(Math.toRadians(lat))
+            val d = hypot(dLat, dLon)
+            if (d < 12.0) return
+            // Nhảy quá xa (GPS lỗi hoặc vừa bật lại sau thời gian dài): bắt đầu vệt mới.
+            if (d > 2000.0) trail.clear()
+        }
+        trail.add(lat)
+        trail.add(lon)
+        if (trail.size > 6000) trail.subList(0, trail.size - 6000).clear()
     }
 
     fun zoomBy(delta: Int) {
@@ -192,6 +244,9 @@ class MapView(ctx: Context) : View(ctx) {
         val minY = if (rotating) ay - reach else 0f
         val maxY = if (rotating) ay + reach else height.toFloat()
         val n = 1 shl zoom
+        var total = 0
+        var missing = 0
+        gridPaint.strokeWidth = maxOf(1f, resources.displayMetrics.density)
         val x0 = floor((left + minX) / tileSize).toInt()
         val x1 = floor((left + maxX) / tileSize).toInt()
         val y0 = floor((top + minY) / tileSize).toInt()
@@ -202,22 +257,32 @@ class MapView(ctx: Context) : View(ctx) {
                 val wx = ((tx % n) + n) % n
                 val key = "$zoom/$wx/$ty"
                 val bmp = memory.get(key)
-                if (bmp == null) {
-                    request(key)
-                    continue
-                }
                 val l = (tx * tileSize - left).toFloat()
                 val t = (ty * tileSize - top).toFloat()
+                total++
+                if (bmp == null) {
+                    request(key)
+                    missing++
+                    // Chưa có ô ảnh: vẽ lưới để vẫn thấy bản đồ trôi theo xe.
+                    val half = tileSize / 2f
+                    canvas.drawRect(l, t, l + tileSize, t + tileSize, gridPaint)
+                    canvas.drawLine(l + half, t, l + half, t + tileSize, gridPaint)
+                    canvas.drawLine(l, t + half, l + tileSize, t + half, gridPaint)
+                    continue
+                }
                 // Chờm 1px để không lộ khe giữa các ô khi xoay.
                 rect.set(l, t, l + tileSize + 1f, t + tileSize + 1f)
                 canvas.drawBitmap(bmp, null, rect, tilePaint)
             }
         }
 
+        drawTrail(canvas, left, top)
+
         if (!shownLat.isNaN()) {
             val px = (xOf(shownLon) - left).toFloat()
             val py = (yOf(shownLat) - top).toFloat()
             val r = resources.displayMetrics.density * 10f
+            if (offline && missing * 2 >= total) drawCompass(canvas, px, py, rotating)
             fill.color = (accent and 0x00FFFFFF) or 0x40000000
             canvas.drawCircle(px, py, r * 2.6f, fill)
             fill.color = accent
@@ -244,19 +309,87 @@ class MapView(ctx: Context) : View(ctx) {
         canvas.restore()
     }
 
+    private fun drawTrail(canvas: Canvas, left: Double, top: Double) {
+        if (trail.size < 4) return
+        trailPath.rewind()
+        var i = 0
+        while (i < trail.size) {
+            val x = (xOf(trail[i + 1]) - left).toFloat()
+            val y = (yOf(trail[i]) - top).toFloat()
+            if (i == 0) trailPath.moveTo(x, y) else trailPath.lineTo(x, y)
+            i += 2
+        }
+        if (!shownLat.isNaN()) trailPath.lineTo((xOf(shownLon) - left).toFloat(), (yOf(shownLat) - top).toFloat())
+        val d = resources.displayMetrics.density
+        trailPaint.strokeWidth = d * 7f
+        trailPaint.color = 0x66000000
+        canvas.drawPath(trailPath, trailPaint)
+        trailPaint.strokeWidth = d * 4f
+        trailPaint.color = (accent and 0x00FFFFFF) or 0xCC000000.toInt()
+        canvas.drawPath(trailPath, trailPaint)
+    }
+
+    /** Vòng la bàn quanh xe; chữ B luôn chỉ đúng hướng Bắc thật, chữ luôn đứng thẳng. */
+    private fun drawCompass(canvas: Canvas, px: Float, py: Float, rotating: Boolean) {
+        val d = resources.displayMetrics.density
+        val radius = minOf(width, height) * 0.36f
+        ringPaint.strokeWidth = d * 2f
+        ringPaint.color = 0x59FFFFFF
+        canvas.drawCircle(px, py, radius, ringPaint)
+        for (deg in 0 until 360 step 15) {
+            val a = Math.toRadians(deg.toDouble())
+            val major = deg % 90 == 0
+            val inner = radius - d * (if (major) 0f else if (deg % 45 == 0) 9f else 5f)
+            if (major) continue
+            ringPaint.strokeWidth = d * (if (deg % 45 == 0) 2.5f else 1.5f)
+            canvas.drawLine(
+                px + (sin(a) * inner).toFloat(), py - (cos(a) * inner).toFloat(),
+                px + (sin(a) * radius).toFloat(), py - (cos(a) * radius).toFloat(), ringPaint
+            )
+        }
+        labelPaint.textSize = d * 16f
+        val names = arrayOf("B", "Đ", "N", "T")
+        for (k in 0 until 4) {
+            val a = Math.toRadians(90.0 * k)
+            val x = px + (sin(a) * radius).toFloat()
+            val y = py - (cos(a) * radius).toFloat()
+            fill.color = if (k == 0) 0xFFE53935.toInt() else 0xF01C2029.toInt()
+            canvas.save()
+            canvas.translate(x, y)
+            if (rotating) canvas.rotate(shownBearing)
+            canvas.drawCircle(0f, 0f, d * 13f, fill)
+            labelPaint.color = 0xFFFFFFFF.toInt()
+            canvas.drawText(names[k], 0f, d * 5.5f, labelPaint)
+            canvas.restore()
+        }
+    }
+
+    private fun setOffline(value: Boolean) {
+        if (offline == value) return
+        offline = value
+        onOfflineChanged?.invoke(value)
+        invalidate()
+    }
+
     private fun request(key: String) {
         if (key in pending) return
         val failed = failedAt[key]
         if (failed != null && System.currentTimeMillis() - failed < 15_000) return
         pending.add(key)
         pool.execute {
+            // null: có kết quả từ máy chủ (dù là lỗi); true/false: lần này có dùng mạng và mạng có chạy không.
+            var net: Boolean? = null
             val bmp = try {
-                load(key)
+                load(key) { net = true }
+            } catch (e: IOException) {
+                net = false
+                null
             } catch (e: Exception) {
                 null
             }
             post {
                 pending.remove(key)
+                net?.let { setOffline(!it) }
                 if (bmp != null) {
                     memory.put(key, bmp)
                     invalidate()
@@ -267,11 +400,15 @@ class MapView(ctx: Context) : View(ctx) {
         }
     }
 
-    /** Đọc ô ảnh từ bộ đệm trên máy; chưa có thì tải về rồi lưu lại. */
-    private fun load(key: String): Bitmap? {
+    /** Đọc ô ảnh đã lưu trên máy; chưa có thì tải về rồi lưu lại. Lỗi mạng ném IOException. */
+    private fun load(key: String, reached: () -> Unit): Bitmap? {
         val file = File(tileDir, "$key.png")
         if (file.exists()) {
-            BitmapFactory.decodeFile(file.path, decode)?.let { return it }
+            BitmapFactory.decodeFile(file.path, decode)?.let {
+                // Đánh dấu vừa dùng để khi dọn bớt thì giữ lại các ô hay xem.
+                file.setLastModified(System.currentTimeMillis())
+                return it
+            }
             file.delete()
         }
         val conn = URL("https://tile.openstreetmap.org/$key.png").openConnection() as HttpURLConnection
@@ -279,14 +416,29 @@ class MapView(ctx: Context) : View(ctx) {
         conn.readTimeout = 8000
         conn.setRequestProperty("User-Agent", "CarDash/1.0 (personal car launcher)")
         try {
-            if (conn.responseCode != 200) return null
+            val code = conn.responseCode
+            reached()
+            if (code != 200) return null
             val bytes = conn.inputStream.use { it.readBytes() }
             val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decode) ?: return null
             file.parentFile?.mkdirs()
             file.writeBytes(bytes)
+            if (++written % 200 == 0) trim()
             return bmp
         } finally {
             conn.disconnect()
+        }
+    }
+
+    /** Giữ kho ô ảnh dưới khoảng 300 MB: quá thì xoá bớt các ô lâu không xem nhất. */
+    private fun trim() {
+        val files = tileDir.walkTopDown().filter { it.isFile }.toList()
+        var size = files.sumOf { it.length() }
+        if (size < MAX_BYTES) return
+        for (f in files.sortedBy { it.lastModified() }) {
+            if (size < MAX_BYTES * 8 / 10) break
+            size -= f.length()
+            f.delete()
         }
     }
 
@@ -328,5 +480,9 @@ class MapView(ctx: Context) : View(ctx) {
             MotionEvent.ACTION_UP -> if (!dragging) onTap?.invoke()
         }
         return true
+    }
+
+    companion object {
+        private const val MAX_BYTES = 300L * 1024 * 1024
     }
 }

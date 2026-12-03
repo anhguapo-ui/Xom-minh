@@ -201,6 +201,42 @@ class Glyph(private val kind: Int, color: Int = Ui.TEXT) : Drawable() {
                 canvas.drawLine(s * .5f, s * .68f, s * .5f, s * .82f, stroke)
                 canvas.drawLine(s * .38f, s * .82f, s * .62f, s * .82f, stroke)
             }
+            BLUETOOTH -> {
+                stroke.strokeWidth = s * .075f
+                val p = Path().apply {
+                    moveTo(s * .32f, s * .34f)
+                    lineTo(s * .66f, s * .64f)
+                    lineTo(s * .5f, s * .8f)
+                    lineTo(s * .5f, s * .2f)
+                    lineTo(s * .66f, s * .36f)
+                    lineTo(s * .32f, s * .66f)
+                }
+                canvas.drawPath(p, stroke)
+            }
+            YTMUSIC -> {
+                stroke.strokeWidth = s * .07f
+                canvas.drawCircle(s / 2f, s / 2f, s * .31f, stroke)
+                val p = Path().apply {
+                    moveTo(s * .43f, s * .37f)
+                    lineTo(s * .64f, s * .5f)
+                    lineTo(s * .43f, s * .63f)
+                    close()
+                }
+                canvas.drawPath(p, fill)
+            }
+            FOLDER -> {
+                stroke.strokeWidth = s * .07f
+                val p = Path().apply {
+                    moveTo(s * .18f, s * .3f)
+                    lineTo(s * .42f, s * .3f)
+                    lineTo(s * .48f, s * .37f)
+                    lineTo(s * .82f, s * .37f)
+                    lineTo(s * .82f, s * .74f)
+                    lineTo(s * .18f, s * .74f)
+                    close()
+                }
+                canvas.drawPath(p, stroke)
+            }
             NOTE -> {
                 canvas.drawOval(RectF(s * .24f, s * .60f, s * .44f, s * .76f), fill)
                 canvas.drawOval(RectF(s * .56f, s * .52f, s * .76f, s * .68f), fill)
@@ -261,5 +297,8 @@ class Glyph(private val kind: Int, color: Int = Ui.TEXT) : Drawable() {
         const val CLOSE = 15
         const val BACK = 16
         const val MIC = 17
+        const val BLUETOOTH = 18
+        const val YTMUSIC = 19
+        const val FOLDER = 20
     }
 }

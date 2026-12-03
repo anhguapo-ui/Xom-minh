@@ -11,13 +11,14 @@ Mỗi lần đẩy code vào thư mục `launcher/`, GitHub Actions tự build v
 
 ## Cách dùng
 - **Bản đồ**: kéo để xem chỗ khác, nút +/− để phóng, chạm để mở Google Maps. Dòng chuyến đi (phút · km) chỉ tính khi CarDash đang hiện; nhấn giữ để đặt lại.
-- **YouTube**: nút đỏ cạnh ô tìm kiếm đổi khung bản đồ thành YouTube; nút X ở dải bên trái để về bản đồ (video vẫn chạy tiếp), rời launcher thì video tạm dừng.
+- **Nút Play (đỏ)**: video chiếm khung lớn, bản đồ thu vào chỗ thẻ thời tiết (thời tiết tạm ẩn); chạm bản đồ nhỏ hoặc Back để về. Nhấn giữ nút Play để chọn: YouTube ngay trong CarDash (mặc định), SmartTube cửa sổ nổi (thử nghiệm, cần bật `settings put global enable_freeform_support 1` và `settings put global force_resizable_activities 1` qua ADB rồi khởi động lại), hoặc SmartTube toàn màn hình.
+- **Bản đồ khi mất mạng**: những chỗ đã xem được lưu lâu dài trên máy (tối đa ~300 MB); chỗ chưa có thì vẽ lưới, luôn có vệt đường đã đi, mũi tên hướng xe, vòng la bàn B/Đ/N/T và dòng chữ "Mất mạng · hướng Đông Bắc 45°". Chạm bản đồ khi mất mạng mở Organic Maps (nếu đã cài và tải bản đồ Việt Nam) để chỉ đường không cần mạng.
 - **Trợ lý giọng nói**: nút micro ở góc trên phải bản đồ (hoặc nút giọng nói trên vô lăng nếu máy cho chọn CarDash). Nói tiếng Việt để chỉ đường, mở app, tìm video YouTube, điều khiển nhạc, hỏi đáp. Cần dán khoá Gemini trong Cài đặt; chưa có khoá thì chỉ hiểu vài lệnh đơn giản. Nhấn giữ nút micro để gõ chữ thay cho nói.
 - **Nút lưới ở đầu dock**: chuyển giữa trang tổng quan và lưới ứng dụng; nhấn giữ để mở Cài đặt.
 - **Nhấn giữ một app trong lưới**: ghim vào dock, ẩn, xem thông tin, gỡ cài đặt.
 - **Ô có dấu +**: chạm để chọn app; nhấn giữ ô đã có app để đổi hoặc bỏ.
 - **Cài đặt**: chọn ảnh nền, màu nhấn, bản đồ xoay theo hướng xe hay giữ hướng Bắc, và chỉnh lề trên/dưới nếu thanh điều khiển của xe che mất nội dung.
-- **Thẻ nhạc**: nút lùi/phát/tới dùng được ngay; muốn hiện tên bài và ảnh bìa thì chạm vào thẻ để cấp quyền truy cập thông báo.
+- **Thẻ nhạc nhiều nguồn**: vuốt ngang (hoặc chạm dòng tên nguồn) để đổi: Nhạc trong máy (bộ nhớ, thẻ nhớ, USB; chạm tên bài để chọn bài, nhấn giữ nút phát để bật/tắt ngẫu nhiên) → Bluetooth (app nhạc BT của đầu xe; chọn tay trong Cài đặt nếu đoán sai) → YouTube Music → app khác nếu đang phát. Nguồn nào vừa bắt đầu phát thì thẻ tự chuyển sang. Muốn hiện tên bài của Bluetooth / YouTube Music thì cấp quyền truy cập thông báo.
 
 ## Build trên máy
 Cần JDK 17 và Android SDK (platform 34): `./gradlew assembleRelease`, APK nằm ở `app/build/outputs/apk/release/`.

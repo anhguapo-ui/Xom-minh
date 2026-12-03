@@ -17,7 +17,10 @@ import android.view.KeyEvent
 /** Dịch vụ rỗng: chỉ cần tồn tại để hệ thống cho phép đọc phiên phát nhạc. */
 class MediaListener : NotificationListenerService()
 
-/** Theo dõi bài đang phát và gửi lệnh lùi / phát / tới. */
+/**
+ * Theo dõi mọi phiên phát nhạc đang có trên máy (Bluetooth, YouTube Music, app khác)
+ * và gửi lệnh lùi / phát / tới cho từng phiên.
+ */
 class MediaCenter(private val ctx: Context, private val onChange: () -> Unit) {
     private val manager = ctx.getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
     private val audio = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -25,8 +28,13 @@ class MediaCenter(private val ctx: Context, private val onChange: () -> Unit) {
     private val handler = Handler(Looper.getMainLooper())
     private var listening = false
 
-    var controller: MediaController? = null
+    /** Các phiên của app khác (bỏ qua trình phát nhạc trong máy của chính CarDash). */
+    var sessions: List<MediaController> = emptyList()
         private set
+
+    /** Phiên nên hiện nhất: phiên đang phát, nếu không có thì phiên mới nhất. */
+    val controller: MediaController?
+        get() = sessions.firstOrNull { playing(it) } ?: sessions.firstOrNull()
 
     private val callback = object : MediaController.Callback() {
         override fun onMetadataChanged(metadata: MediaMetadata?) = onChange()
@@ -35,7 +43,7 @@ class MediaCenter(private val ctx: Context, private val onChange: () -> Unit) {
     }
 
     private val sessionsListener =
-        MediaSessionManager.OnActiveSessionsChangedListener { list -> pick(list) }
+        MediaSessionManager.OnActiveSessionsChangedListener { list -> use(list) }
 
     fun hasAccess(): Boolean {
         val flat = Settings.Secure.getString(ctx.contentResolver, "enabled_notification_listeners")
@@ -55,7 +63,7 @@ class MediaCenter(private val ctx: Context, private val onChange: () -> Unit) {
                 manager.addOnActiveSessionsChangedListener(sessionsListener, component, handler)
                 listening = true
             }
-            pick(manager.getActiveSessions(component))
+            use(manager.getActiveSessions(component))
         } catch (e: SecurityException) {
             use(null)
         }
@@ -66,71 +74,78 @@ class MediaCenter(private val ctx: Context, private val onChange: () -> Unit) {
             manager.removeOnActiveSessionsChangedListener(sessionsListener)
             listening = false
         }
-        controller?.unregisterCallback(callback)
-        controller = null
+        for (c in sessions) c.unregisterCallback(callback)
+        sessions = emptyList()
     }
 
     private fun refresh() {
         try {
-            pick(if (hasAccess()) manager.getActiveSessions(component) else null)
+            use(if (hasAccess()) manager.getActiveSessions(component) else null)
         } catch (e: SecurityException) {
             use(null)
         }
     }
 
-    private fun pick(list: List<MediaController>?) {
-        val best = list?.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
-            ?: list?.firstOrNull()
-        use(best)
-    }
-
-    private fun use(next: MediaController?) {
-        if (controller?.sessionToken != next?.sessionToken || next == null) {
-            controller?.unregisterCallback(callback)
-            controller = next
-            next?.registerCallback(callback, handler)
-        }
+    private fun use(list: List<MediaController>?) {
+        val next = list.orEmpty().filter { it.packageName != ctx.packageName }
+        for (c in sessions) c.unregisterCallback(callback)
+        sessions = next
+        for (c in next) c.registerCallback(callback, handler)
         onChange()
     }
 
-    val title: String?
-        get() = controller?.metadata?.let {
-            it.getString(MediaMetadata.METADATA_KEY_TITLE)
-                ?: it.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
+    /** Phiên của app thoả [match], ưu tiên phiên đang phát. */
+    fun find(match: (String) -> Boolean): MediaController? {
+        val list = sessions.filter { match(it.packageName) }
+        return list.firstOrNull { playing(it) } ?: list.firstOrNull()
+    }
+
+    val title: String? get() = title(controller)
+    val artist: String? get() = artist(controller)
+    val art: Bitmap? get() = art(controller)
+    val isPlaying: Boolean get() = playing(controller)
+
+    fun playPause() = playPause(controller)
+    fun next() = next(controller)
+    fun previous() = previous(controller)
+
+    fun playPause(c: MediaController?) {
+        if (c == null) key(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+        else if (playing(c)) c.transportControls.pause()
+        else c.transportControls.play()
+    }
+
+    fun next(c: MediaController?) = c?.transportControls?.skipToNext() ?: key(KeyEvent.KEYCODE_MEDIA_NEXT)
+
+    fun previous(c: MediaController?) =
+        c?.transportControls?.skipToPrevious() ?: key(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+
+    /** Không có phiên nào để điều khiển thì vẫn bấm được nhờ phím media của hệ thống. */
+    fun key(code: Int) {
+        audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+        audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+    }
+
+    companion object {
+        fun playing(c: MediaController?): Boolean = c?.playbackState?.state.let {
+            it == PlaybackState.STATE_PLAYING || it == PlaybackState.STATE_BUFFERING
         }
 
-    val artist: String?
-        get() = controller?.metadata?.let {
+        fun title(c: MediaController?): String? = c?.metadata?.let {
+            it.getString(MediaMetadata.METADATA_KEY_TITLE)
+                ?: it.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
+        }?.takeIf { it.isNotBlank() }
+
+        fun artist(c: MediaController?): String? = c?.metadata?.let {
             it.getString(MediaMetadata.METADATA_KEY_ARTIST)
                 ?: it.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
                 ?: it.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)
         }
 
-    val art: Bitmap?
-        get() = controller?.metadata?.let {
+        fun art(c: MediaController?): Bitmap? = c?.metadata?.let {
             it.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
                 ?: it.getBitmap(MediaMetadata.METADATA_KEY_ART)
                 ?: it.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
         }
-
-    val isPlaying: Boolean
-        get() = controller?.playbackState?.state == PlaybackState.STATE_PLAYING
-
-    fun playPause() {
-        val c = controller
-        if (c == null) key(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
-        else if (isPlaying) c.transportControls.pause()
-        else c.transportControls.play()
-    }
-
-    fun next() = controller?.transportControls?.skipToNext() ?: key(KeyEvent.KEYCODE_MEDIA_NEXT)
-
-    fun previous() =
-        controller?.transportControls?.skipToPrevious() ?: key(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
-
-    /** Không có quyền đọc phiên phát thì vẫn bấm được nhờ phím media của hệ thống. */
-    private fun key(code: Int) {
-        audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
-        audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
     }
 }

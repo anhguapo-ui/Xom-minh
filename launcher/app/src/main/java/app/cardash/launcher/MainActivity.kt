@@ -2,6 +2,7 @@ package app.cardash.launcher
 
 import android.Manifest
 import android.app.Activity
+import android.app.ActivityOptions
 import android.app.AlertDialog
 import android.app.role.RoleManager
 import android.content.BroadcastReceiver
@@ -11,6 +12,7 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -28,6 +30,7 @@ import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
+import android.view.KeyEvent
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
@@ -75,13 +78,32 @@ class MainActivity : Activity() {
 
     // YouTube xem ngay trong khung bản đồ. WebView được giữ lại qua các lần dựng lại giao diện.
     private var web: WebView? = null
-    private var videoOn = false
     private var fullscreenView: View? = null
     private var fullscreenCallback: WebChromeClient.CustomViewCallback? = null
     private lateinit var frame: FrameLayout
-    private lateinit var mapLayer: View
     private lateinit var videoLayer: View
     private lateinit var webHolder: FrameLayout
+
+    // Khung lớn (bản đồ, hoặc video khi bấm Play) và khung nhỏ (thời tiết, hoặc bản đồ thu nhỏ).
+    private var topMode = TOP_MAP
+    private val videoOn: Boolean get() = topMode == TOP_WEB
+    private lateinit var bigSlot: FrameLayout
+    private lateinit var smallSlot: FrameLayout
+    private lateinit var mapCard: View
+    private lateinit var todayCard: View
+    private lateinit var externalPanel: View
+    private lateinit var headingChip: TextView
+    private val mapControls = ArrayList<View>()
+    private var lastBearing: Float? = null
+
+    // Thẻ nhạc nhiều nguồn: vuốt ngang để đổi nguồn.
+    private lateinit var local: LocalPlayer
+    private var source = SRC_LOCAL
+    private val wasPlaying = BooleanArray(4)
+    private lateinit var musicSwipe: SwipeFrame
+    private lateinit var sourceIcon: ImageView
+    private lateinit var sourceLabel: TextView
+    private lateinit var sourceDots: LinearLayout
 
     // Trợ lý giọng nói.
     private lateinit var voice: VoiceInput
@@ -89,6 +111,7 @@ class MainActivity : Activity() {
     private var speakerReady = false
     private var pendingVoice = false
     private var resumeMusic = false
+    private var resumeLocal = false
     private val handler = Handler(Looper.getMainLooper())
     private val closeAssistant = Runnable { hideAssistant() }
     private lateinit var assistPanel: View
@@ -126,6 +149,13 @@ class MainActivity : Activity() {
         override fun onReceive(context: Context?, intent: Intent?) = updateClock()
     }
 
+    // Cắm USB / thẻ nhớ hoặc máy quét xong nhạc mới: đọc lại danh sách bài.
+    private val storageReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (local.hasPermission()) handler.postDelayed({ local.scan() }, 1500)
+        }
+    }
+
     private val packageReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             intent?.data?.schemeSpecificPart?.let { repo.forget(it) }
@@ -139,6 +169,8 @@ class MainActivity : Activity() {
         Ui.accent = Ui.ACCENTS[prefs.accent.coerceIn(0, Ui.ACCENTS.size - 1)]
         repo = AppRepo(this)
         media = MediaCenter(this) { updateMedia() }
+        local = LocalPlayer(this) { updateMedia() }
+        source = prefs.musicSource
         location = LocationHub(this) { updateLocation() }
         weather = Weather { updateWeather() }
         voice = VoiceInput(
@@ -196,7 +228,13 @@ class MainActivity : Activity() {
             addAction(Intent.ACTION_PACKAGE_CHANGED)
             addDataScheme("package")
         })
+        registerReceiver(storageReceiver, IntentFilter().apply {
+            addAction(Intent.ACTION_MEDIA_SCANNER_FINISHED)
+            addAction(Intent.ACTION_MEDIA_MOUNTED)
+            addDataScheme("file")
+        })
         reloadApps()
+        if (local.hasPermission()) local.scan()
 
         if (!location.hasPermission() && !prefs.askedLocation) {
             prefs.askedLocation = true
@@ -206,6 +244,8 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         unregisterReceiver(packageReceiver)
+        unregisterReceiver(storageReceiver)
+        local.release()
         web?.let {
             (it.parent as? ViewGroup)?.removeView(it)
             it.destroy()
@@ -277,6 +317,7 @@ class MainActivity : Activity() {
             built && assistPanel.visibility == View.VISIBLE -> hideAssistant()
             built && showGrid -> showPage(false)
             built && videoOn && w != null && w.canGoBack() -> w.goBack()
+            built && topMode != TOP_MAP -> showVideo(false)
         }
     }
 
@@ -285,6 +326,10 @@ class MainActivity : Activity() {
         if (code == REQ_LOCATION) {
             location.start()
             updateLocation()
+        }
+        if (code == REQ_AUDIO) {
+            if (local.hasPermission()) local.scan { local.resume() }
+            else toast("Cần quyền đọc nhạc để phát nhạc trong máy")
         }
         if (code == REQ_MIC) {
             if (results.isNotEmpty() && results[0] == PackageManager.PERMISSION_GRANTED) startVoice()
@@ -434,40 +479,76 @@ class MainActivity : Activity() {
         val dash = LinearLayout(this).apply {
             orientation = if (landscape) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
         }
-        val mapCard = buildMapCard()
-        val today = buildTodayCard()
+        mapCard = buildMapCard()
+        todayCard = buildTodayCard()
         val music = buildMusicCard()
+
+        // Khung lớn: bản đồ (hoặc video), lớp YouTube, bảng SmartTube cửa sổ nổi và bảng trợ lý.
+        bigSlot = FrameLayout(this)
+        videoLayer = buildVideoLayer()
+        externalPanel = buildExternalPanel()
+        bigSlot.addView(videoLayer, FrameLayout.LayoutParams(-1, -1))
+        bigSlot.addView(externalPanel, FrameLayout.LayoutParams(-1, -1))
+        val m = u(1.8f)
+        bigSlot.addView(
+            buildAssistPanel(),
+            FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { setMargins(m, m, m, m) }
+        )
+        // Khung nhỏ: thẻ "Hôm nay", hoặc bản đồ thu nhỏ khi đang xem video.
+        smallSlot = FrameLayout(this)
         if (landscape) {
             val side = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-            side.addView(today, LinearLayout.LayoutParams(-1, 0, 1f))
+            side.addView(smallSlot, LinearLayout.LayoutParams(-1, 0, 1f))
             side.addView(music, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = gap })
-            dash.addView(mapCard, LinearLayout.LayoutParams(0, -1, 1f))
+            dash.addView(bigSlot, LinearLayout.LayoutParams(0, -1, 1f))
             dash.addView(side, LinearLayout.LayoutParams(u(50f), -1).apply { leftMargin = gap })
         } else {
             // Hàng thẻ cao vừa đủ nội dung; phần còn lại dành hết cho bản đồ.
-            val rowHeight = (areaH * 0.29f).toInt().coerceIn(u(26f), u(34f))
+            val rowHeight = (areaH * 0.30f).toInt().coerceIn(u(28f), u(36f))
             val row = LinearLayout(this)
-            row.addView(today, LinearLayout.LayoutParams(0, -1, 1f))
+            row.addView(smallSlot, LinearLayout.LayoutParams(0, -1, 1f))
             row.addView(music, LinearLayout.LayoutParams(0, -1, 1f).apply { leftMargin = gap })
-            dash.addView(mapCard, LinearLayout.LayoutParams(-1, 0, 1f))
+            dash.addView(bigSlot, LinearLayout.LayoutParams(-1, 0, 1f))
             dash.addView(row, LinearLayout.LayoutParams(-1, rowHeight).apply { topMargin = gap })
         }
+        placeCards()
         return dash
     }
 
+    /**
+     * Xếp thẻ theo chế độ: bình thường bản đồ ở khung lớn, thời tiết ở khung nhỏ;
+     * khi xem video thì video chiếm khung lớn, bản đồ thu vào khung nhỏ và thẻ thời tiết được ẩn.
+     */
+    private fun placeCards() {
+        val small = topMode != TOP_MAP
+        (mapCard.parent as? ViewGroup)?.removeView(mapCard)
+        (todayCard.parent as? ViewGroup)?.removeView(todayCard)
+        if (small) {
+            smallSlot.addView(mapCard, FrameLayout.LayoutParams(-1, -1))
+        } else {
+            bigSlot.addView(mapCard, 0, FrameLayout.LayoutParams(-1, -1))
+            smallSlot.addView(todayCard, FrameLayout.LayoutParams(-1, -1))
+        }
+        videoLayer.visibility = if (topMode == TOP_WEB) View.VISIBLE else View.GONE
+        externalPanel.visibility = if (topMode == TOP_EXTERNAL) View.VISIBLE else View.GONE
+        for (v in mapControls) v.visibility = if (small) View.GONE else View.VISIBLE
+        updateLocation()
+    }
+
     private fun buildMapCard(): View {
-        // Khung ngoài chứa hai lớp chồng nhau: bản đồ và YouTube; mỗi lúc chỉ hiện một lớp.
-        val outer = FrameLayout(this).apply { background = Ui.glass(radius, hairline) }
-        Ui.clipRound(outer, radius)
-        val card = FrameLayout(this)
+        val card = FrameLayout(this).apply { background = Ui.glass(radius, hairline) }
+        Ui.clipRound(card, radius)
+        mapControls.clear()
         val m = u(1.8f)
         val btn = u(8.5f)
 
         map = MapView(this).apply {
             accent = Ui.accent
             headingUp = prefs.headingUp
-            onTap = { openMaps() }
+            // Bản đồ thu nhỏ (đang xem video): chạm để phóng to lại.
+            onTap = { if (topMode != TOP_MAP) showVideo(false) else openMaps() }
             onFollowChanged = { recenter.visibility = if (it) View.GONE else View.VISIBLE }
+            onOfflineChanged = { updateLocation() }
         }
         card.addView(map, FrameLayout.LayoutParams(-1, -1))
 
@@ -490,13 +571,26 @@ class MainActivity : Activity() {
             setImageDrawable(Glyph(Glyph.PLAY, 0xFFFFFFFF.toInt()))
             background = Ui.pressable(0xF0E53935.toInt(), btn / 2f)
             contentDescription = "Xem YouTube"
-            setOnClickListener { showVideo(true) }
+            setOnClickListener { playVideo() }
+            setOnLongClickListener { chooseVideoMode(); true }
         }
         val topRow = LinearLayout(this)
         topRow.addView(find, LinearLayout.LayoutParams(-2, btn))
         topRow.addView(tube, LinearLayout.LayoutParams(btn, btn).apply { leftMargin = u(1.2f) })
         card.addView(topRow, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply {
             setMargins(m, m, m, m)
+        })
+        mapControls.add(topRow)
+
+        // Mất mạng: hiện hướng xe bằng chữ ngay dưới hàng nút.
+        headingChip = Ui.text(this, 13f, center = true).apply {
+            px(unit * 2.9f)
+            background = Ui.rounded(0xF01C2029.toInt(), u(3.5f).toFloat()).apply { setStroke(hairline, 0xFFFFB300.toInt()) }
+            setPadding(u(2.5f), u(1.2f), u(2.5f), u(1.2f))
+            visibility = View.GONE
+        }
+        card.addView(headingChip, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+            topMargin = m + btn + u(1.5f)
         })
 
         recenter = iconButton(Glyph.TARGET, btn).apply {
@@ -520,6 +614,7 @@ class MainActivity : Activity() {
         card.addView(mic, FrameLayout.LayoutParams(btn, btn, Gravity.TOP or Gravity.END).apply {
             setMargins(m, m, m, m)
         })
+        mapControls.add(mic)
 
         val zoom = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -536,6 +631,7 @@ class MainActivity : Activity() {
         card.addView(zoom, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START).apply {
             setMargins(m, m, m, m)
         })
+        mapControls.add(zoom)
 
         // Huy hiệu tốc độ.
         val badge = u(13f)
@@ -585,16 +681,46 @@ class MainActivity : Activity() {
                 bottomMargin = u(0.6f)
             }
         )
-        mapLayer = card
-        videoLayer = buildVideoLayer()
-        outer.addView(card, FrameLayout.LayoutParams(-1, -1))
-        outer.addView(videoLayer, FrameLayout.LayoutParams(-1, -1))
-        outer.addView(
-            buildAssistPanel(),
-            FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { setMargins(m, m, m, m) }
-        )
-        showVideo(videoOn)
-        return outer
+        return card
+    }
+
+    /** Bảng hiện ở khung lớn khi SmartTube đang chạy trong cửa sổ nổi phía trên. */
+    private fun buildExternalPanel(): View {
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            background = Ui.glass(radius, hairline)
+            setPadding(u(4f), u(3f), u(4f), u(3f))
+        }
+        panel.addView(ImageView(this).apply {
+            setImageDrawable(Glyph(Glyph.PLAY, 0xFFFFFFFF.toInt()))
+            background = Ui.rounded(0xFFE53935.toInt(), u(5f).toFloat())
+            setPadding(u(2f), u(2f), u(2f), u(2f))
+        }, LinearLayout.LayoutParams(u(10f), u(10f)))
+        panel.addView(Ui.text(this, 18f, bold = true, center = true).apply {
+            px(unit * 3.6f)
+            text = "SmartTube đang mở ở cửa sổ nổi"
+        }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = u(2f) })
+        panel.addView(Ui.text(this, 14f, Ui.TEXT_DIM, lines = 3, center = true).apply {
+            px(unit * 2.8f)
+            text = "Nếu cửa sổ bị che hoặc đã đóng, bấm \"Mở lại\". Chạm bản đồ nhỏ để quay về bản đồ lớn."
+        }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = u(1f) })
+        val row = LinearLayout(this).apply { gravity = Gravity.CENTER }
+        fun action(label: String, color: Int, click: () -> Unit) = Ui.text(this, 15f, bold = true, center = true).apply {
+            px(unit * 3f)
+            text = label
+            background = Ui.pressable(color, u(4f).toFloat())
+            setPadding(u(3.5f), 0, u(3.5f), 0)
+            setOnClickListener { click() }
+        }
+        val h = u(8.5f)
+        row.addView(action("Mở lại", 0xFFE53935.toInt()) { smartTube()?.let { launchFloating(it) } }, LinearLayout.LayoutParams(-2, h))
+        row.addView(action("Toàn màn hình", 0x33FFFFFF) {
+            smartTube()?.let { pkg -> packageManager.getLaunchIntentForPackage(pkg)?.let { open(it) } }
+        }, LinearLayout.LayoutParams(-2, h).apply { leftMargin = u(1.5f) })
+        row.addView(action("Về bản đồ", 0x33FFFFFF) { showVideo(false) }, LinearLayout.LayoutParams(-2, h).apply { leftMargin = u(1.5f) })
+        panel.addView(row, LinearLayout.LayoutParams(-2, -2).apply { topMargin = u(2.5f) })
+        return panel
     }
 
     /** Bảng trợ lý phủ phần dưới khung bản đồ: trạng thái, câu vừa nghe, câu trả lời. */
@@ -639,7 +765,8 @@ class MainActivity : Activity() {
 
     /** Lớp YouTube: dải nút hẹp bên trái, trang YouTube bên phải. */
     private fun buildVideoLayer(): View {
-        val layer = LinearLayout(this).apply { setBackgroundColor(0xFF000000.toInt()) }
+        val layer = LinearLayout(this).apply { background = Ui.rounded(0xFF000000.toInt(), radius) }
+        Ui.clipRound(layer, radius)
         val btn = u(8.5f)
         val strip = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -677,9 +804,11 @@ class MainActivity : Activity() {
         return layer
     }
 
-    /** Chuyển khung trên cùng giữa bản đồ và YouTube. Video vẫn chạy tiếp khi về bản đồ. */
+    /**
+     * Bật / tắt YouTube trong khung lớn (bản đồ thu vào khung nhỏ).
+     * Video vẫn chạy tiếp khi về bản đồ.
+     */
     private fun showVideo(on: Boolean) {
-        videoOn = on
         if (on && web == null) {
             try {
                 val created = createWeb()
@@ -688,12 +817,96 @@ class MainActivity : Activity() {
                 created.loadUrl(YOUTUBE_HOME)
             } catch (e: Exception) {
                 // Máy thiếu thành phần WebView của hệ thống.
-                videoOn = false
                 toast("Máy này không mở được YouTube trong launcher")
+                return
             }
         }
-        mapLayer.visibility = if (videoOn) View.GONE else View.VISIBLE
-        videoLayer.visibility = if (videoOn) View.VISIBLE else View.GONE
+        topMode = if (on) TOP_WEB else TOP_MAP
+        if (built) placeCards()
+    }
+
+    /** Nút Play trên bản đồ: mở video theo kiểu đã chọn trong cài đặt. */
+    private fun playVideo() {
+        val mode = prefs.videoMode
+        if (mode == VIDEO_WEB) {
+            showVideo(true)
+            return
+        }
+        val pkg = smartTube()
+        if (pkg == null) {
+            toast("Chưa cài SmartTube nên mở YouTube ngay trong CarDash")
+            showVideo(true)
+            return
+        }
+        if (mode == VIDEO_FULL) {
+            packageManager.getLaunchIntentForPackage(pkg)?.let { open(it) }
+            return
+        }
+        if (!freeformSupported()) {
+            toast("Đầu xe chưa bật cửa sổ nổi (cần lệnh ADB). Tạm mở YouTube trong CarDash.")
+            showVideo(true)
+            return
+        }
+        topMode = TOP_EXTERNAL
+        placeCards()
+        bigSlot.post { launchFloating(pkg) }
+    }
+
+    private fun smartTube(): String? = SMARTTUBE.firstOrNull { packageManager.getLaunchIntentForPackage(it) != null }
+
+    private fun freeformSupported(): Boolean =
+        packageManager.hasSystemFeature(PackageManager.FEATURE_FREEFORM_WINDOW_MANAGEMENT) ||
+            Settings.Global.getInt(contentResolver, "enable_freeform_support", 0) != 0
+
+    /** Mở SmartTube thành cửa sổ nổi đặt đúng vào khung lớn, bản đồ nhỏ và nhạc vẫn thấy bên dưới. */
+    private fun launchFloating(pkg: String) {
+        val intent = packageManager.getLaunchIntentForPackage(pkg) ?: return
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val at = IntArray(2)
+        bigSlot.getLocationOnScreen(at)
+        val bounds = Rect(at[0], at[1], at[0] + bigSlot.width, at[1] + bigSlot.height)
+        val options = ActivityOptions.makeBasic()
+        if (Build.VERSION.SDK_INT >= 24) options.setLaunchBounds(bounds)
+        try {
+            // Android 9 trở lên cần nói rõ chế độ cửa sổ nổi (5 = FREEFORM); máy không cho thì bỏ qua.
+            ActivityOptions::class.java.getMethod("setLaunchWindowingMode", Int::class.javaPrimitiveType)
+                .invoke(options, 5)
+        } catch (e: Throwable) {
+            // Máy cũ hoặc hệ thống chặn: chỉ dùng khung vị trí ở trên.
+        }
+        try {
+            startActivity(intent, options.toBundle())
+        } catch (e: Exception) {
+            toast("Không mở được SmartTube ở cửa sổ nổi")
+            showVideo(false)
+        }
+    }
+
+    private fun chooseVideoMode() {
+        val names = arrayOf(
+            "YouTube ngay trong CarDash (ổn định)",
+            "SmartTube cửa sổ nổi (thử nghiệm, cần lệnh ADB)",
+            "SmartTube toàn màn hình"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Nút Play mở video bằng")
+            .setSingleChoiceItems(names, prefs.videoMode.coerceIn(0, 2)) { d, which ->
+                prefs.videoMode = which
+                d.dismiss()
+                if (which == VIDEO_FLOAT && !freeformSupported()) {
+                    AlertDialog.Builder(this)
+                        .setTitle("Cần bật cửa sổ nổi")
+                        .setMessage(
+                            "Đầu xe chưa bật chế độ cửa sổ nổi. Dùng Bugjaeger (hoặc máy tính) chạy 2 lệnh:\n\n" +
+                                "settings put global enable_freeform_support 1\n" +
+                                "settings put global force_resizable_activities 1\n\n" +
+                                "rồi khởi động lại đầu xe. Chưa bật thì nút Play vẫn mở YouTube trong CarDash."
+                        )
+                        .setPositiveButton("Đã hiểu", null)
+                        .show()
+                }
+            }
+            .show()
     }
 
     @android.annotation.SuppressLint("SetJavaScriptEnabled")
@@ -772,18 +985,39 @@ class MainActivity : Activity() {
         return card
     }
 
-    /** Thẻ nhạc: ảnh bìa vuông bên trái, tên bài bên phải, hàng nút lớn phía dưới. */
+    /**
+     * Thẻ nhạc nhiều nguồn: dòng trên ghi nguồn đang chọn và các chấm trang,
+     * vuốt ngang (hoặc chạm dòng nguồn) để đổi: nhạc trong máy → Bluetooth → YouTube Music.
+     */
     private fun buildMusicCard(): View {
-        val card = card().apply {
+        val card = SwipeFrame(this).apply { background = Ui.glass(radius, hairline) }
+        musicSwipe = card
+        card.onSwipe = { switchSource(it) }
+        val body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(u(2.2f), u(2f), u(2.2f), u(2f))
+            setPadding(u(2.2f), u(1.4f), u(2.2f), u(1.6f))
         }
+        card.addView(body, FrameLayout.LayoutParams(-1, -1))
+
+        val header = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setOnClickListener { switchSource(1) }
+        }
+        sourceIcon = ImageView(this)
+        header.addView(sourceIcon, LinearLayout.LayoutParams(u(4f), u(4f)))
+        sourceLabel = Ui.text(this, 12f, Ui.accent, bold = true).apply { px(unit * 2.4f) }
+        header.addView(sourceLabel, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = u(0.8f) })
+        sourceDots = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        header.addView(sourceDots, LinearLayout.LayoutParams(-2, -2))
+        body.addView(header, LinearLayout.LayoutParams(-1, u(4.4f)))
+
         val info = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            setOnClickListener { openPlayer() }
+            setOnClickListener { onMusicInfo() }
+            setOnLongClickListener { openSourceApp(); true }
         }
-        val artSize = u(11f)
+        val artSize = u(10.5f)
         songArt = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
             background = Ui.rounded(0x26FFFFFF, unit * 2.2f)
@@ -791,35 +1025,42 @@ class MainActivity : Activity() {
         Ui.clipRound(songArt, unit * 2.2f)
         info.addView(songArt, LinearLayout.LayoutParams(artSize, artSize))
         val text = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        songTitle = Ui.text(this, 17f, bold = true, lines = 2).apply { px(unit * 3.3f) }
-        songArtist = Ui.text(this, 13f, Ui.TEXT_DIM).apply { px(unit * 2.7f) }
+        songTitle = Ui.text(this, 17f, bold = true, lines = 2).apply { px(unit * 3.2f) }
+        songArtist = Ui.text(this, 13f, Ui.TEXT_DIM).apply { px(unit * 2.6f) }
         text.addView(songTitle, LinearLayout.LayoutParams(-1, -2))
         text.addView(songArtist, LinearLayout.LayoutParams(-1, -2).apply { topMargin = u(0.6f) })
         info.addView(text, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = u(1.8f) })
-        card.addView(info, LinearLayout.LayoutParams(-1, -2))
+        body.addView(info, LinearLayout.LayoutParams(-1, -2).apply { topMargin = u(0.8f) })
 
         val btn = u(8.5f)
         val controls = LinearLayout(this).apply { gravity = Gravity.CENTER }
         val prev = iconButton(Glyph.PREV, btn).apply {
             contentDescription = "Bài trước"
-            setOnClickListener { media.previous() }
+            setOnClickListener { musicPrevious() }
         }
         playButton = ImageView(this).apply {
             background = Ui.pressable(Ui.accent, btn / 2f)
             setPadding(btn / 2, btn / 5, btn / 2, btn / 5)
             contentDescription = "Phát hoặc tạm dừng"
-            setOnClickListener { media.playPause() }
+            setOnClickListener { musicPlayPause() }
+            setOnLongClickListener {
+                if (source == SRC_LOCAL) {
+                    local.shuffle = !local.shuffle
+                    toast(if (local.shuffle) "Bật phát ngẫu nhiên" else "Tắt phát ngẫu nhiên, phát lần lượt")
+                }
+                true
+            }
         }
         val next = iconButton(Glyph.NEXT, btn).apply {
             contentDescription = "Bài kế"
-            setOnClickListener { media.next() }
+            setOnClickListener { musicNext() }
         }
         controls.addView(prev, LinearLayout.LayoutParams(btn, btn))
         controls.addView(playButton, LinearLayout.LayoutParams((btn * 1.7f).toInt(), btn).apply {
             leftMargin = u(2f); rightMargin = u(2f)
         })
         controls.addView(next, LinearLayout.LayoutParams(btn, btn))
-        card.addView(controls, LinearLayout.LayoutParams(-1, -2).apply { topMargin = u(1.6f) })
+        body.addView(controls, LinearLayout.LayoutParams(-1, -2).apply { topMargin = u(1.2f) })
         return card
     }
 
@@ -947,11 +1188,13 @@ class MainActivity : Activity() {
     private fun updateLocation() {
         if (!built) return
         val loc = location.last
+        location.bearing?.let { lastBearing = it }
         if (loc != null) {
             map.setLocation(loc.latitude, loc.longitude, location.bearing)
             weather.refresh(loc.latitude, loc.longitude)
         }
         speedText.text = location.speedKmh.toInt().toString()
+        val compact = topMode != TOP_MAP
         val status = when {
             !location.hasPermission() -> "Chạm để bật định vị"
             loc == null -> "Chờ tín hiệu GPS"
@@ -963,7 +1206,21 @@ class MainActivity : Activity() {
             else -> ""
         }
         mapStatus.text = status
-        mapStatus.visibility = if (status.isEmpty()) View.GONE else View.VISIBLE
+        mapStatus.visibility = if (status.isEmpty() || compact) View.GONE else View.VISIBLE
+
+        // Mất mạng: bản đồ chỉ còn phần đã lưu, nên báo hướng xe bằng chữ cho dễ nhìn.
+        val b = lastBearing
+        headingChip.text = when {
+            loc == null -> "Mất mạng · đang dùng bản đồ đã lưu"
+            b == null -> "Mất mạng · chạy xe để biết hướng"
+            else -> "Mất mạng · hướng " + compassName(b) + " " + Math.round(b).toInt() % 360 + "°"
+        }
+        headingChip.visibility = if (map.offline && !compact) View.VISIBLE else View.GONE
+    }
+
+    private fun compassName(deg: Float): String {
+        val names = arrayOf("Bắc", "Đông Bắc", "Đông", "Đông Nam", "Nam", "Tây Nam", "Tây", "Tây Bắc")
+        return names[(((deg % 360f + 360f) % 360f + 22.5f) / 45f).toInt() % 8]
     }
 
     private fun updateWeather() {
@@ -981,35 +1238,284 @@ class MainActivity : Activity() {
         weatherDesc.text = weather.description + " · " + weather.low + "°–" + weather.high + "°"
     }
 
+    // ---------- Nguồn nhạc ----------
+
+    private fun isYtMusic(pkg: String) = pkg == YT_MUSIC
+
+    /** Đoán app nhạc Bluetooth của đầu xe (mỗi hãng đặt tên một kiểu), hoặc app người dùng đã chọn. */
+    private fun isBluetooth(pkg: String): Boolean {
+        if (pkg == prefs.btPackage) return true
+        val p = pkg.lowercase()
+        return "bluetooth" in p || "btmusic" in p || "bt.music" in p || "a2dp" in p ||
+            "btplayer" in p || p.endsWith(".bt") || ".bt." in p
+    }
+
+    private fun isOther(pkg: String) = !isBluetooth(pkg) && !isYtMusic(pkg)
+
+    private fun controllerOf(src: Int) = when (src) {
+        SRC_BT -> media.find(::isBluetooth)
+        SRC_YTM -> media.find(::isYtMusic)
+        SRC_OTHER -> media.find(::isOther)
+        else -> null
+    }
+
+    /** Các trang của thẻ nhạc; trang "app khác" chỉ có khi đang có app nhạc khác (Zing, Spotify…). */
+    private fun sources(): List<Int> {
+        val list = arrayListOf(SRC_LOCAL, SRC_BT, SRC_YTM)
+        if (media.find(::isOther) != null) list.add(SRC_OTHER)
+        return list
+    }
+
+    private fun sourcePlaying(src: Int) =
+        if (src == SRC_LOCAL) local.isPlaying else MediaCenter.playing(controllerOf(src))
+
+    private fun switchSource(direction: Int) {
+        if (!built) return
+        val pages = sources()
+        val i = pages.indexOf(source).coerceAtLeast(0)
+        val next = pages[((i + direction) % pages.size + pages.size) % pages.size]
+        musicSwipe.slide(direction) {
+            source = next
+            prefs.musicSource = next
+            updateMedia()
+        }
+    }
+
+    private fun appLabel(pkg: String): String = try {
+        packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
+    } catch (e: Exception) {
+        pkg
+    }
+
+    private fun installed(pkg: String) = packageManager.getLaunchIntentForPackage(pkg) != null
+
     private fun updateMedia() {
         if (!built) return
-        val title = media.title
-        when {
-            title != null -> {
-                songTitle.text = title
-                songArtist.text = media.artist ?: ""
-            }
-            !media.hasAccess() -> {
-                songTitle.text = "Điều khiển nhạc"
-                songArtist.text = "Chạm để hiện tên bài"
-            }
-            else -> {
-                songTitle.text = "Chưa phát nhạc"
-                songArtist.text = "Bấm phát để nghe tiếp"
+        val pages = sources()
+        // Nguồn nào vừa bắt đầu phát (ví dụ điện thoại vừa nối Bluetooth và phát nhạc) thì tự chuyển sang,
+        // trừ khi nguồn đang xem cũng đang phát.
+        for (src in pages) {
+            val now = sourcePlaying(src)
+            if (now && !wasPlaying[src] && src != source && !sourcePlaying(source)) {
+                source = src
+                prefs.musicSource = src
             }
         }
-        val art = media.art
+        for (src in 0 until 4) wasPlaying[src] = src in pages && sourcePlaying(src)
+        if (source !in pages) source = SRC_LOCAL
+
+        sourceIcon.setImageDrawable(
+            Glyph(
+                when (source) {
+                    SRC_BT -> Glyph.BLUETOOTH
+                    SRC_YTM -> Glyph.YTMUSIC
+                    SRC_OTHER -> Glyph.NOTE
+                    else -> Glyph.FOLDER
+                },
+                Ui.accent
+            )
+        )
+        sourceDots.removeAllViews()
+        val dot = u(1.4f)
+        for (src in pages) {
+            sourceDots.addView(View(this).apply {
+                background = Ui.rounded(if (src == source) Ui.accent else 0x4DFFFFFF, dot / 2f)
+            }, LinearLayout.LayoutParams(if (src == source) dot * 3 else dot, dot).apply { leftMargin = u(0.7f) })
+        }
+
+        var title: String
+        var artist: String
+        var art: Bitmap? = null
+        val playing: Boolean
+        if (source == SRC_LOCAL) {
+            sourceLabel.text = "Nhạc trong máy"
+            val t = local.current
+            when {
+                !local.hasPermission() -> {
+                    title = "Nhạc trong máy"
+                    artist = "Chạm để cho phép đọc nhạc"
+                }
+                t == null && local.scanning -> {
+                    title = "Đang tìm nhạc…"
+                    artist = "Bộ nhớ máy, thẻ nhớ, USB"
+                }
+                t == null -> {
+                    title = "Chưa có bài nào"
+                    artist = "Chép nhạc vào USB hoặc thẻ nhớ"
+                }
+                else -> {
+                    title = t.title
+                    artist = t.artist.ifEmpty { "Bài " + (local.index + 1) + "/" + local.tracks.size }
+                }
+            }
+            art = local.art
+            playing = local.isPlaying
+        } else {
+            val c = controllerOf(source)
+            sourceLabel.text = when (source) {
+                SRC_BT -> "Bluetooth"
+                SRC_YTM -> "YouTube Music"
+                else -> c?.let { appLabel(it.packageName) } ?: "Ứng dụng khác"
+            }
+            if (c != null) {
+                title = MediaCenter.title(c) ?: appLabel(c.packageName)
+                artist = MediaCenter.artist(c) ?: ""
+                art = MediaCenter.art(c)
+            } else if (!media.hasAccess()) {
+                title = sourceLabel.text.toString()
+                artist = "Chạm để cấp quyền điều khiển nhạc"
+            } else if (source == SRC_BT) {
+                title = "Chưa có nhạc Bluetooth"
+                artist = "Nối điện thoại rồi bấm phát"
+            } else if (source == SRC_YTM) {
+                title = "YouTube Music"
+                artist = if (installed(YT_MUSIC)) "Bấm phát để nghe tiếp" else "Chưa cài trên đầu xe"
+            } else {
+                title = "Chưa phát nhạc"
+                artist = ""
+            }
+            playing = MediaCenter.playing(c)
+        }
+        songTitle.text = title
+        songArtist.text = artist
         if (art != null) {
             songArt.setPadding(0, 0, 0, 0)
             songArt.setImageBitmap(art)
         } else {
-            val pad = u(2.6f)
+            val pad = u(2.4f)
             songArt.setPadding(pad, pad, pad, pad)
-            songArt.setImageDrawable(Glyph(Glyph.NOTE, Ui.TEXT_DIM))
+            songArt.setImageDrawable(
+                Glyph(
+                    when (source) {
+                        SRC_BT -> Glyph.BLUETOOTH
+                        SRC_YTM -> Glyph.YTMUSIC
+                        else -> Glyph.NOTE
+                    },
+                    Ui.TEXT_DIM
+                )
+            )
         }
-        playButton.setImageDrawable(
-            Glyph(if (media.isPlaying) Glyph.PAUSE else Glyph.PLAY, 0xFF0B0E13.toInt())
-        )
+        playButton.setImageDrawable(Glyph(if (playing) Glyph.PAUSE else Glyph.PLAY, 0xFF0B0E13.toInt()))
+    }
+
+    private fun musicPlayPause() {
+        when (source) {
+            SRC_LOCAL -> {
+                when {
+                    !local.hasPermission() -> requestPermissions(arrayOf(LocalPlayer.PERMISSION), REQ_AUDIO)
+                    !local.scanned -> local.scan { local.resume() }
+                    local.tracks.isEmpty() -> {
+                        toast("Chưa thấy bài nhạc nào. Chép nhạc vào USB / thẻ nhớ rồi thử lại.")
+                        local.scan()
+                    }
+                    else -> local.playPause()
+                }
+            }
+            else -> {
+                val c = controllerOf(source)
+                if (c != null) media.playPause(c) else startSource(source)
+            }
+        }
+    }
+
+    private fun musicNext() {
+        if (source == SRC_LOCAL) local.next() else controllerOf(source)?.let { media.next(it) } ?: startSource(source)
+    }
+
+    private fun musicPrevious() {
+        if (source == SRC_LOCAL) local.previous() else controllerOf(source)?.let { media.previous(it) } ?: startSource(source)
+    }
+
+    /** Nguồn chưa có phiên phát nhạc: mở app tương ứng để bắt đầu. */
+    private fun startSource(src: Int) {
+        if (!media.hasAccess()) {
+            open(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            toast("Bật quyền cho CarDash để điều khiển nhạc")
+            return
+        }
+        when (src) {
+            SRC_BT -> {
+                val app = prefs.btPackage.takeIf { installed(it) }
+                    ?: repo.all.firstOrNull { a ->
+                        val label = a.label.lowercase()
+                        isBluetooth(a.pkg) || "bluetooth" in label || "bt music" in label ||
+                            "nhạc bluetooth" in label
+                    }?.pkg
+                if (app != null) {
+                    packageManager.getLaunchIntentForPackage(app)?.let { open(it) }
+                } else {
+                    open(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+                    toast("Nối điện thoại với đầu xe qua Bluetooth rồi phát nhạc trên điện thoại")
+                }
+            }
+            SRC_YTM -> {
+                if (!installed(YT_MUSIC)) {
+                    open(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$YT_MUSIC")))
+                    return
+                }
+                // Thử bảo YouTube Music phát tiếp bài cũ; nếu nó không phản hồi thì mở app.
+                for (action in intArrayOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
+                    try {
+                        sendBroadcast(
+                            Intent(Intent.ACTION_MEDIA_BUTTON).setPackage(YT_MUSIC)
+                                .putExtra(Intent.EXTRA_KEY_EVENT, KeyEvent(action, KeyEvent.KEYCODE_MEDIA_PLAY))
+                        )
+                    } catch (e: Exception) {
+                        // Bỏ qua, sẽ mở app bên dưới.
+                    }
+                }
+                handler.postDelayed({
+                    if (!MediaCenter.playing(controllerOf(SRC_YTM))) {
+                        packageManager.getLaunchIntentForPackage(YT_MUSIC)?.let { open(it) }
+                    }
+                }, 1800)
+            }
+            else -> media.playPause()
+        }
+    }
+
+    /** Chạm vào tên bài: nhạc trong máy thì hiện danh sách bài, nguồn khác thì mở app đang phát. */
+    private fun onMusicInfo() {
+        if (source == SRC_LOCAL) {
+            if (!local.hasPermission()) requestPermissions(arrayOf(LocalPlayer.PERMISSION), REQ_AUDIO)
+            else showTrackList()
+        } else openSourceApp()
+    }
+
+    private fun openSourceApp() {
+        if (source == SRC_LOCAL) {
+            showTrackList()
+            return
+        }
+        if (!media.hasAccess()) {
+            open(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            return
+        }
+        val pkg = controllerOf(source)?.packageName
+        val intent = pkg?.let { packageManager.getLaunchIntentForPackage(it) }
+        if (intent != null) open(intent) else startSource(source)
+    }
+
+    private fun showTrackList() {
+        val list = local.tracks
+        if (list.isEmpty()) {
+            toast(if (local.scanning) "Đang tìm nhạc…" else "Chưa thấy bài nhạc nào trong máy")
+            local.scan()
+            return
+        }
+        val names = list.mapIndexed { i, t ->
+            (if (i == local.index) "▶ " else "") + if (t.artist.isEmpty()) t.title else t.title + " · " + t.artist
+        }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Nhạc trong máy · " + list.size + " bài")
+            .setItems(names) { _, which -> local.play(which) }
+            .setPositiveButton(if (local.shuffle) "Tắt ngẫu nhiên" else "Phát ngẫu nhiên") { _, _ ->
+                local.shuffle = !local.shuffle
+                if (local.shuffle) local.next()
+            }
+            .setNeutralButton("Tìm lại nhạc") { _, _ -> local.scan() }
+            .setNegativeButton("Đóng", null)
+            .show()
     }
 
     private fun reloadApps() {
@@ -1088,6 +1594,10 @@ class MainActivity : Activity() {
         voice.stop()
         if (stopSpeech) speaker?.stop()
         assistPanel.visibility = View.GONE
+        if (resumeLocal) {
+            resumeLocal = false
+            if (!local.isPlaying) local.resume()
+        }
         if (resumeMusic) {
             resumeMusic = false
             if (!media.isPlaying) media.playPause()
@@ -1108,7 +1618,10 @@ class MainActivity : Activity() {
         handler.removeCallbacks(closeAssistant)
         speaker?.stop()
         // Tạm dừng nhạc để micro không thu lẫn tiếng nhạc; đóng bảng sẽ phát lại.
-        if (media.isPlaying) {
+        if (local.isPlaying) {
+            local.pause()
+            resumeLocal = true
+        } else if (media.isPlaying) {
             media.playPause()
             resumeMusic = true
         }
@@ -1193,9 +1706,15 @@ class MainActivity : Activity() {
             Command.NAVIGATE -> {
                 val q = Uri.encode(c.query)
                 val nav = Intent(Intent.ACTION_VIEW, Uri.parse("google.navigation:q=$q"))
-                    .setPackage("com.google.android.apps.maps")
-                if (packageManager.resolveActivity(nav, 0) != null) open(nav)
-                else open(Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=$q")))
+                    .setPackage(GOOGLE_MAPS)
+                val organic = organicMaps()
+                val google = packageManager.resolveActivity(nav, 0) != null
+                val useOrganic = organic != null && (prefs.mapApp == 2 || !google || (prefs.mapApp == 0 && map.offline))
+                when {
+                    useOrganic -> open(Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=$q")).setPackage(organic))
+                    google -> open(nav)
+                    else -> open(Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=$q")))
+                }
             }
             Command.YOUTUBE -> {
                 resumeMusic = false
@@ -1204,14 +1723,17 @@ class MainActivity : Activity() {
             }
             Command.PLAY -> {
                 resumeMusic = false
-                if (!media.isPlaying) media.playPause()
+                resumeLocal = false
+                if (!sourcePlaying(source)) musicPlayPause()
             }
             Command.PAUSE -> {
                 resumeMusic = false
+                resumeLocal = false
+                if (local.isPlaying) local.pause()
                 if (media.isPlaying) media.playPause()
             }
-            Command.NEXT -> media.next()
-            Command.PREVIOUS -> media.previous()
+            Command.NEXT -> musicNext()
+            Command.PREVIOUS -> musicPrevious()
             Command.HOME -> showVideo(false)
         }
         finishAssistant(reply.ifEmpty { "Xong rồi" })
@@ -1286,11 +1808,21 @@ class MainActivity : Activity() {
         )
     }
 
-    /** Mở Google Maps; máy không có thì mở app bản đồ bất kỳ. */
+    private fun organicMaps(): String? = ORGANIC_MAPS.firstOrNull { installed(it) }
+
+    /**
+     * Mở app chỉ đường. Mặc định: có mạng thì Google Maps, mất mạng thì Organic Maps
+     * (bản đồ tải sẵn, chỉ đường không cần mạng) nếu đã cài.
+     */
     private fun openMaps() {
-        val intent = packageManager.getLaunchIntentForPackage("com.google.android.apps.maps")
-            ?: Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0"))
-        open(intent)
+        val google = packageManager.getLaunchIntentForPackage(GOOGLE_MAPS)
+        val organic = organicMaps()?.let { packageManager.getLaunchIntentForPackage(it) }
+        val pick = when (prefs.mapApp) {
+            1 -> google ?: organic
+            2 -> organic ?: google
+            else -> if (map.offline) organic ?: google else google ?: organic
+        }
+        open(pick ?: Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0")))
     }
 
     private fun onSlotClick(index: Int) {
@@ -1409,17 +1941,6 @@ class MainActivity : Activity() {
         false
     }
 
-    /** Chạm vào thẻ nhạc: mở app đang phát, hoặc xin quyền nếu chưa có. */
-    private fun openPlayer() {
-        if (!media.hasAccess()) {
-            open(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-            return
-        }
-        val pkg = media.controller?.packageName ?: return
-        val intent = packageManager.getLaunchIntentForPackage(pkg) ?: return
-        open(intent)
-    }
-
     private fun isDefaultHome(): Boolean {
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
         val info = packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
@@ -1480,7 +2001,12 @@ class MainActivity : Activity() {
             "Đặt lại số liệu chuyến đi",
             "Cài đặt hệ thống",
             if (prefs.geminiKey.isEmpty()) "Khoá Gemini: chưa nhập" else "Khoá Gemini: đã nhập",
-            "Hỏi trợ lý bằng cách gõ chữ"
+            "Hỏi trợ lý bằng cách gõ chữ",
+            "Nút Play mở: " + arrayOf("YouTube trong CarDash", "SmartTube cửa sổ nổi", "SmartTube toàn màn hình")[prefs.videoMode.coerceIn(0, 2)],
+            "Chạm bản đồ mở: " + arrayOf("tự chọn (mất mạng → Organic Maps)", "Google Maps", "Organic Maps")[prefs.mapApp.coerceIn(0, 2)],
+            "App nhạc Bluetooth: " + (prefs.btPackage.takeIf { it.isNotEmpty() }?.let { appLabel(it) } ?: "tự nhận"),
+            "Tìm lại nhạc trong máy (" + local.tracks.size + " bài)",
+            "Bản đồ đã lưu để dùng khi mất mạng"
         )
         AlertDialog.Builder(this)
             .setTitle("Cài đặt CarDash")
@@ -1522,9 +2048,60 @@ class MainActivity : Activity() {
                     10 -> open(Intent(Settings.ACTION_SETTINGS))
                     11 -> openGeminiKey()
                     12 -> askByText()
+                    13 -> chooseVideoMode()
+                    14 -> {
+                        prefs.mapApp = (prefs.mapApp + 1) % 3
+                        if (prefs.mapApp != 1 && organicMaps() == null) {
+                            toast("Chưa cài Organic Maps: tải trên CH Play rồi tải bản đồ Việt Nam trong app để chỉ đường không cần mạng")
+                        }
+                        openSettings()
+                    }
+                    15 -> pickBluetoothApp()
+                    16 -> if (local.hasPermission()) {
+                        local.scan { toast("Tìm thấy " + local.tracks.size + " bài") }
+                    } else requestPermissions(arrayOf(LocalPlayer.PERMISSION), REQ_AUDIO)
+                    17 -> showMapStorage()
                 }
             }
             .show()
+    }
+
+    /** Chọn app nhạc Bluetooth của đầu xe khi CarDash đoán sai. */
+    private fun pickBluetoothApp() {
+        val apps = repo.all.sortedBy { it.label.lowercase() }
+        val names = arrayOf("Tự nhận (mặc định)") + apps.map { it.label }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("App nhạc Bluetooth của đầu xe")
+            .setItems(names) { _, which ->
+                prefs.btPackage = if (which == 0) "" else apps[which - 1].pkg
+                updateMedia()
+            }
+            .show()
+    }
+
+    /** Dung lượng ô bản đồ đã lưu, kèm nút xoá. */
+    private fun showMapStorage() {
+        val dir = File(filesDir, "tiles")
+        Thread {
+            val files = dir.walkTopDown().filter { it.isFile }.toList()
+            val mb = files.sumOf { it.length() } / (1024.0 * 1024.0)
+            runOnUiThread {
+                AlertDialog.Builder(this)
+                    .setTitle("Bản đồ đã lưu trên máy")
+                    .setMessage(
+                        String.format(Locale("vi", "VN"), "%.0f MB · %d ô bản đồ.\n\n", mb, files.size) +
+                            "Những nơi đã xem trên bản đồ được giữ lại (tối đa khoảng 300 MB) để dùng khi mất mạng. " +
+                            "Muốn có sẵn bản đồ đường hay đi: lúc có mạng, kéo bản đồ dọc tuyến đường đó ở vài mức phóng to.\n\n" +
+                            "Cần chỉ đường khi mất mạng thì cài Organic Maps và tải bản đồ Việt Nam trong app đó."
+                    )
+                    .setPositiveButton("Đóng", null)
+                    .setNegativeButton("Xoá hết") { _, _ ->
+                        Thread { dir.deleteRecursively() }.start()
+                        toast("Đã xoá bản đồ đã lưu")
+                    }
+                    .show()
+            }
+        }.start()
     }
 
     /** Dành cho màn có thanh điều khiển của xe che mất mép trên hoặc dưới. */
@@ -1552,6 +2129,28 @@ class MainActivity : Activity() {
         private const val REQ_WALLPAPER = 3
         private const val REQ_MIC = 4
         private const val REQ_SPEECH = 5
+        private const val REQ_AUDIO = 6
         private const val YOUTUBE_HOME = "https://m.youtube.com/"
+
+        private const val TOP_MAP = 0
+        private const val TOP_WEB = 1
+        private const val TOP_EXTERNAL = 2
+
+        private const val VIDEO_WEB = 0
+        private const val VIDEO_FLOAT = 1
+        private const val VIDEO_FULL = 2
+
+        private const val SRC_LOCAL = 0
+        private const val SRC_BT = 1
+        private const val SRC_YTM = 2
+        private const val SRC_OTHER = 3
+
+        private const val GOOGLE_MAPS = "com.google.android.apps.maps"
+        private const val YT_MUSIC = "com.google.android.apps.youtube.music"
+        private val ORGANIC_MAPS = listOf("app.organicmaps", "app.comaps.fdroid", "app.comaps", "com.mapswithme.maps.pro")
+        private val SMARTTUBE = listOf(
+            "com.liskovsoft.smarttubetv.beta", "com.liskovsoft.smarttubetv",
+            "org.smarttube.stable", "org.smarttube.beta", "org.smarttube.android"
+        )
     }
 }

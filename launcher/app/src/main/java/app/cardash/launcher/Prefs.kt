@@ -66,6 +66,26 @@ class Prefs(ctx: Context) {
         get() = sp.getBoolean("askedDefault", false)
         set(v) = sp.edit().putBoolean("askedDefault", v).apply()
 
+    /** Nút Play trên bản đồ: 0 YouTube ngay trong CarDash, 1 SmartTube cửa sổ nổi, 2 SmartTube toàn màn hình. */
+    var videoMode: Int
+        get() = sp.getInt("videoMode", 0)
+        set(v) = sp.edit().putInt("videoMode", v).apply()
+
+    /** Chạm bản đồ mở: 0 tự chọn (mất mạng thì Organic Maps), 1 Google Maps, 2 Organic Maps. */
+    var mapApp: Int
+        get() = sp.getInt("mapApp", 0)
+        set(v) = sp.edit().putInt("mapApp", v).apply()
+
+    /** Trang đang chọn ở thẻ nhạc (nguồn nhạc). */
+    var musicSource: Int
+        get() = sp.getInt("musicSource", 0)
+        set(v) = sp.edit().putInt("musicSource", v).apply()
+
+    /** App nhạc Bluetooth của đầu xe do người dùng tự chọn; rỗng thì tự đoán. */
+    var btPackage: String
+        get() = sp.getString("btPackage", "") ?: ""
+        set(v) = sp.edit().putString("btPackage", v).apply()
+
     companion object {
         const val SLOTS = 8
         const val DOCK = "dock"
