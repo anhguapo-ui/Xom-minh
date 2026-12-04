@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TV Gọn</string>
+    <string name="guard_name">TV Gọn – Giữ màn hình chính</string>
+    <string name="guard_description">Khi màn hình chính cũ của tivi hiện lên, tự mở TV Gọn. Không đọc nội dung trên màn hình.</string>
+</resources>
