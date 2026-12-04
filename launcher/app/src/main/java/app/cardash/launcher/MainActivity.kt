@@ -66,6 +66,8 @@ class MainActivity : Activity() {
     private lateinit var weather: Weather
 
     private var landscape = false
+    /** CarDash đang nằm ở một nửa màn hình chia đôi (app khác ở nửa kia). */
+    private var split = false
     private var unit = 0f // 1% cạnh ngắn của màn hình, để chữ và icon co giãn theo màn
     private var showGrid = false
     private var showHidden = false
@@ -321,6 +323,12 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Vào / ra chế độ chia đôi màn hình: dựng lại giao diện cho hợp. */
+    override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean) {
+        super.onMultiWindowModeChanged(isInMultiWindowMode)
+        host.post { rebuild() }
+    }
+
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
         super.onRequestPermissionsResult(code, permissions, results)
         if (code == REQ_LOCATION) {
@@ -367,9 +375,14 @@ class MainActivity : Activity() {
     private fun rebuild() {
         if (areaW <= 0 || areaH <= 0) return
         val h = areaH - (prefs.padTop + prefs.padBottom) * (areaW / 50)
+        split = Build.VERSION.SDK_INT >= 24 && isInMultiWindowMode
         landscape = areaW > h * 1.25f
         // Mọi kích thước tính theo "unit" sao cho đủ chỗ cả chiều ngang lẫn chiều dọc.
-        unit = if (landscape) minOf(areaW / 120f, h / 62f) else minOf(areaW / 100f, h / 80f)
+        unit = when {
+            split && landscape -> minOf(areaW / 112f, h / 52f)
+            landscape -> minOf(areaW / 120f, h / 62f)
+            else -> minOf(areaW / 100f, h / 80f)
+        }
         buildUi()
         built = true
         refreshSlots()
@@ -480,7 +493,7 @@ class MainActivity : Activity() {
             orientation = if (landscape) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
         }
         mapCard = buildMapCard()
-        todayCard = buildTodayCard()
+        todayCard = if (split && landscape) buildTodayStrip() else buildTodayCard()
         val music = buildMusicCard()
 
         // Khung lớn: bản đồ (hoặc video), lớp YouTube, bảng app video cửa sổ nổi và bảng trợ lý.
@@ -496,7 +509,17 @@ class MainActivity : Activity() {
         )
         // Khung nhỏ: thẻ "Hôm nay", hoặc bản đồ thu nhỏ khi đang xem video.
         smallSlot = FrameLayout(this)
-        if (landscape) {
+        if (landscape && split) {
+            // Nửa màn hình chia đôi: bản đồ bên trái, bên phải là dòng giờ/thời tiết gọn và thẻ nhạc.
+            val side = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            side.addView(
+                smallSlot,
+                if (topMode == TOP_MAP) LinearLayout.LayoutParams(-1, -2) else LinearLayout.LayoutParams(-1, 0, 0.8f)
+            )
+            side.addView(music, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = gap })
+            dash.addView(bigSlot, LinearLayout.LayoutParams(0, -1, 1f))
+            dash.addView(side, LinearLayout.LayoutParams(u(46f), -1).apply { leftMargin = gap })
+        } else if (landscape) {
             val side = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
             side.addView(smallSlot, LinearLayout.LayoutParams(-1, 0, 1f))
             side.addView(music, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = gap })
@@ -528,6 +551,14 @@ class MainActivity : Activity() {
         } else {
             bigSlot.addView(mapCard, 0, FrameLayout.LayoutParams(-1, -1))
             smallSlot.addView(todayCard, FrameLayout.LayoutParams(-1, -1))
+        }
+        if (split && landscape) {
+            // Chia đôi màn: dòng thời tiết gọn thì cao vừa chữ, bản đồ nhỏ thì cần chỗ hơn.
+            (smallSlot.layoutParams as? LinearLayout.LayoutParams)?.let {
+                it.height = if (small) 0 else -2
+                it.weight = if (small) 0.8f else 0f
+                smallSlot.layoutParams = it
+            }
         }
         videoLayer.visibility = if (topMode == TOP_WEB) View.VISIBLE else View.GONE
         externalPanel.visibility = if (topMode == TOP_EXTERNAL) View.VISIBLE else View.GONE
@@ -818,8 +849,14 @@ class MainActivity : Activity() {
             showVideo(true)
             return
         }
+        val launchIntent = packageManager.getLaunchIntentForPackage(pkg) ?: return
+        // Đang chia đôi, hoặc chọn kiểu chia đôi: app lên nửa trên, CarDash ở nửa dưới.
+        if (mode == VIDEO_SPLIT || split) {
+            launchTop(launchIntent)
+            return
+        }
         if (mode == VIDEO_FULL) {
-            packageManager.getLaunchIntentForPackage(pkg)?.let { open(it) }
+            open(launchIntent)
             return
         }
         if (!freeformSupported()) {
@@ -839,6 +876,48 @@ class MainActivity : Activity() {
             ?: VIDEO_APPS.firstOrNull { installed(it) }
 
     private fun videoAppName(): String = videoApp()?.let { appLabel(it) } ?: "app video"
+
+    /**
+     * Mở app ở nửa trên màn hình chia đôi (CarDash xuống nửa dưới).
+     * Android 8 dùng lệnh nội bộ "ngăn ghép trên" (stack 3), Android 9 dùng chế độ cửa sổ "chia đôi chính" (3).
+     * Máy không cho thì mở toàn màn hình như bình thường.
+     */
+    private fun launchTop(intent: Intent) {
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val options = ActivityOptions.makeBasic()
+        var ok = false
+        val cls = ActivityOptions::class.java
+        try {
+            if (Build.VERSION.SDK_INT >= 28) {
+                cls.getMethod("setLaunchWindowingMode", Int::class.javaPrimitiveType).invoke(options, 3)
+            } else {
+                cls.getMethod("setLaunchStackId", Int::class.javaPrimitiveType).invoke(options, 3)
+            }
+            ok = true
+        } catch (e: Throwable) {
+            // Hệ thống chặn lệnh nội bộ.
+        }
+        try {
+            // 0 = ghép ở trên / bên trái.
+            cls.getMethod("setDockCreateMode", Int::class.javaPrimitiveType).invoke(options, 0)
+        } catch (e: Throwable) {
+            // Không có cũng được.
+        }
+        if (!ok) {
+            open(intent)
+            return
+        }
+        try {
+            startActivity(intent, options.toBundle())
+        } catch (e: Exception) {
+            open(intent)
+        }
+    }
+
+    /** Mở app bản đồ / video: chia đôi nếu đang chia đôi hoặc đã chọn kiểu chia đôi, không thì toàn màn hình. */
+    private fun openSide(intent: Intent) {
+        if (split || prefs.videoMode == VIDEO_SPLIT) launchTop(intent) else open(intent)
+    }
 
     private fun freeformSupported(): Boolean =
         packageManager.hasSystemFeature(PackageManager.FEATURE_FREEFORM_WINDOW_MANAGEMENT) ||
@@ -874,13 +953,14 @@ class MainActivity : Activity() {
             "YouTube ngay trong CarDash (ổn định)",
             "$app cửa sổ nổi (thử nghiệm, cần lệnh ADB)",
             "$app toàn màn hình",
+            "$app ở nửa trên, CarDash nửa dưới (chia đôi)",
             "Chọn app video (YouTube, LibreTube, NewPipe…)"
         )
         AlertDialog.Builder(this)
             .setTitle("Nút Play mở video bằng")
-            .setSingleChoiceItems(names, prefs.videoMode.coerceIn(0, 2)) { d, which ->
+            .setSingleChoiceItems(names, prefs.videoMode.coerceIn(0, 3)) { d, which ->
                 d.dismiss()
-                if (which == 3) {
+                if (which == 4) {
                     pickVideoApp()
                     return@setSingleChoiceItems
                 }
@@ -960,6 +1040,33 @@ class MainActivity : Activity() {
         fullscreenView = null
         fullscreenCallback?.onCustomViewHidden()
         fullscreenCallback = null
+    }
+
+    /** Dòng "Hôm nay" gọn cho lúc chia đôi màn hình: icon, nhiệt độ, ngày, lịch âm, thời tiết. */
+    private fun buildTodayStrip(): View {
+        val card = card().apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(u(2f), u(1.4f), u(2f), u(1.4f))
+            setOnClickListener {
+                location.last?.let { weather.refresh(it.latitude, it.longitude, force = true) }
+            }
+        }
+        weatherIcon = ImageView(this)
+        card.addView(weatherIcon, LinearLayout.LayoutParams(u(7f), u(7f)))
+        weatherTemp = Ui.text(this, 26f).apply {
+            typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
+            px(unit * 5.6f)
+        }
+        card.addView(weatherTemp, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = u(1f) })
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        dateLine = Ui.text(this, 14f, bold = true).apply { px(unit * 2.7f) }
+        lunarLine = Ui.text(this, 12f, Ui.TEXT_DIM).apply { px(unit * 2.3f) }
+        weatherDesc = Ui.text(this, 12f, Ui.TEXT_DIM).apply { px(unit * 2.3f) }
+        col.addView(dateLine, LinearLayout.LayoutParams(-1, -2))
+        col.addView(lunarLine, LinearLayout.LayoutParams(-1, -2).apply { topMargin = u(0.3f) })
+        col.addView(weatherDesc, LinearLayout.LayoutParams(-1, -2).apply { topMargin = u(0.3f) })
+        card.addView(col, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = u(1.6f) })
+        return card
     }
 
     /** Thẻ "Hôm nay": thời tiết ở trên, thứ ngày và lịch âm ở dưới. */
@@ -1768,15 +1875,17 @@ class MainActivity : Activity() {
             }
             Command.NAVIGATE -> {
                 val q = Uri.encode(c.query)
-                val nav = Intent(Intent.ACTION_VIEW, Uri.parse("google.navigation:q=$q"))
-                    .setPackage(GOOGLE_MAPS)
-                val organic = organicMaps()
-                val google = packageManager.resolveActivity(nav, 0) != null
-                val useOrganic = organic != null && (prefs.mapApp == 2 || !google || (prefs.mapApp == 0 && map.offline))
-                when {
-                    useOrganic -> open(Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=$q")).setPackage(organic))
-                    google -> open(nav)
-                    else -> open(Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=$q")))
+                val pkg = mapPackage()
+                val intent = when (pkg) {
+                    null -> Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=$q"))
+                    GOOGLE_MAPS -> Intent(Intent.ACTION_VIEW, Uri.parse("google.navigation:q=$q")).setPackage(pkg)
+                    else -> Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=$q")).setPackage(pkg)
+                }
+                if (packageManager.resolveActivity(intent, 0) != null) openSide(intent)
+                else {
+                    // App bản đồ không nhận điểm đến từ app khác: mở app để anh tự gõ.
+                    packageManager.getLaunchIntentForPackage(pkg ?: "")?.let { openSide(it) }
+                    reply = "Bạn gõ điểm đến " + c.query + " trong " + appLabel(pkg ?: "") + " nhé"
                 }
             }
             Command.YOUTUBE -> {
@@ -1874,18 +1983,25 @@ class MainActivity : Activity() {
     private fun organicMaps(): String? = ORGANIC_MAPS.firstOrNull { installed(it) }
 
     /**
-     * Mở app chỉ đường. Mặc định: có mạng thì Google Maps, mất mạng thì Organic Maps
-     * (bản đồ tải sẵn, chỉ đường không cần mạng) nếu đã cài.
+     * App chỉ đường sẽ dùng. Mặc định: Navitel (có bản quyền, bản đồ Việt Nam tải sẵn) nếu đã cài;
+     * không có thì có mạng dùng Google Maps, mất mạng dùng Organic Maps.
      */
-    private fun openMaps() {
-        val google = packageManager.getLaunchIntentForPackage(GOOGLE_MAPS)
-        val organic = organicMaps()?.let { packageManager.getLaunchIntentForPackage(it) }
-        val pick = when (prefs.mapApp) {
-            1 -> google ?: organic
-            2 -> organic ?: google
-            else -> if (map.offline) organic ?: google else google ?: organic
+    private fun mapPackage(): String? {
+        val navitel = NAVITEL.takeIf { installed(it) }
+        val google = GOOGLE_MAPS.takeIf { installed(it) }
+        val organic = organicMaps()
+        return when (prefs.mapApp) {
+            1 -> google ?: navitel ?: organic
+            2 -> organic ?: navitel ?: google
+            3 -> navitel ?: google ?: organic
+            else -> navitel ?: if (map.offline) organic ?: google else google ?: organic
         }
-        open(pick ?: Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0")))
+    }
+
+    private fun openMaps() {
+        val intent = mapPackage()?.let { packageManager.getLaunchIntentForPackage(it) }
+            ?: Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0"))
+        openSide(intent)
     }
 
     private fun onSlotClick(index: Int) {
@@ -2073,8 +2189,8 @@ class MainActivity : Activity() {
             "Cài đặt hệ thống",
             if (prefs.geminiKey.isEmpty()) "Khoá Gemini: chưa nhập" else "Khoá Gemini: đã nhập",
             "Hỏi trợ lý bằng cách gõ chữ",
-            "Nút Play mở: " + arrayOf("YouTube trong CarDash", videoAppName() + " cửa sổ nổi", videoAppName() + " toàn màn hình")[prefs.videoMode.coerceIn(0, 2)],
-            "Chạm bản đồ mở: " + arrayOf("tự chọn (mất mạng → Organic Maps)", "Google Maps", "Organic Maps")[prefs.mapApp.coerceIn(0, 2)],
+            "Nút Play mở: " + arrayOf("YouTube trong CarDash", videoAppName() + " cửa sổ nổi", videoAppName() + " toàn màn hình", videoAppName() + " chia đôi")[prefs.videoMode.coerceIn(0, 3)],
+            "Chạm bản đồ mở: " + arrayOf("tự chọn (Navitel nếu có)", "Google Maps", "Organic Maps", "Navitel")[prefs.mapApp.coerceIn(0, 3)],
             "App nhạc Bluetooth: " + (prefs.btPackage.takeIf { it.isNotEmpty() }?.let { appLabel(it) } ?: "tự nhận"),
             "Tìm lại nhạc trong máy (" + local.tracks.size + " bài)",
             "Bản đồ đã lưu để dùng khi mất mạng"
@@ -2121,8 +2237,9 @@ class MainActivity : Activity() {
                     12 -> askByText()
                     13 -> chooseVideoMode()
                     14 -> {
-                        prefs.mapApp = (prefs.mapApp + 1) % 3
-                        if (prefs.mapApp != 1 && organicMaps() == null) {
+                        prefs.mapApp = (prefs.mapApp + 1) % 4
+                        if (prefs.mapApp == 3 && !installed(NAVITEL)) toast("Chưa cài Navitel")
+                        if (prefs.mapApp == 2 && organicMaps() == null) {
                             toast("Chưa cài Organic Maps: tải trên CH Play rồi tải bản đồ Việt Nam trong app để chỉ đường không cần mạng")
                         }
                         openSettings()
@@ -2211,6 +2328,8 @@ class MainActivity : Activity() {
         private const val VIDEO_WEB = 0
         private const val VIDEO_FLOAT = 1
         private const val VIDEO_FULL = 2
+        private const val VIDEO_SPLIT = 3
+        private const val NAVITEL = "com.navitel"
 
         private const val SRC_LOCAL = 0
         private const val SRC_BT = 1

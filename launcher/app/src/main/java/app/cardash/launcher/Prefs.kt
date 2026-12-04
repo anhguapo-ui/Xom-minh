@@ -66,9 +66,9 @@ class Prefs(ctx: Context) {
         get() = sp.getBoolean("askedDefault", false)
         set(v) = sp.edit().putBoolean("askedDefault", v).apply()
 
-    /** Nút Play trên bản đồ (mặc định 2: mở app YouTube): 0 YouTube ngay trong CarDash, 1 app video ngoài ở cửa sổ nổi, 2 app video ngoài toàn màn hình. */
+    /** Nút Play trên bản đồ (mặc định 3: app YouTube ở nửa trên, chia đôi màn hình): 0 YouTube ngay trong CarDash, 1 app video ngoài ở cửa sổ nổi, 2 app video ngoài toàn màn hình, 3 app video ngoài ở nửa trên (chia đôi). */
     var videoMode: Int
-        get() = sp.getInt("videoMode", 2)
+        get() = sp.getInt("videoMode", 3)
         set(v) = sp.edit().putInt("videoMode", v).apply()
 
     /** App video ngoài cho nút Play (LibreTube, NewPipe, SmartTube…); rỗng thì tự chọn theo thứ tự ưu tiên. */
@@ -76,7 +76,7 @@ class Prefs(ctx: Context) {
         get() = sp.getString("videoApp", "") ?: ""
         set(v) = sp.edit().putString("videoApp", v).apply()
 
-    /** Chạm bản đồ mở: 0 tự chọn (mất mạng thì Organic Maps), 1 Google Maps, 2 Organic Maps. */
+    /** Chạm bản đồ mở: 0 tự chọn (Navitel nếu có), 1 Google Maps, 2 Organic Maps, 3 Navitel. */
     var mapApp: Int
         get() = sp.getInt("mapApp", 0)
         set(v) = sp.edit().putInt("mapApp", v).apply()

@@ -22,3 +22,5 @@ Mỗi lần đẩy code vào thư mục `launcher/`, GitHub Actions tự build v
 
 ## Build trên máy
 Cần JDK 17 và Android SDK (platform 34): `./gradlew assembleRelease`, APK nằm ở `app/build/outputs/apk/release/`.
+- **Chia đôi màn hình** (màn Android 8 độ: bấm nút đa nhiệm ở góc trên phải, giữ thanh của app kéo lên trên): CarDash ở nửa dưới tự đổi sang bố cục gọn (bản đồ bên trái, dòng giờ/thời tiết và thẻ nhạc bên phải). Nút Play, chạm bản đồ, ô Tìm kiếm mở app vào nửa trên; mặc định nút Play dùng kiểu chia đôi (nhấn giữ để đổi). Lệnh tự chia đôi là lệnh nội bộ của Android, máy không cho thì app mở toàn màn hình.
+- **Navitel**: nếu đã cài thì là app chỉ đường mặc định (chạm bản đồ, Tìm kiếm, "chỉ đường tới…" bằng giọng nói). Đổi trong Cài đặt → "Chạm bản đồ mở".
